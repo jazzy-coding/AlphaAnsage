@@ -1,0 +1,121 @@
+"""Unit tests for alphaansage.game.cards."""
+
+import pytest
+
+from alphaansage.game.cards import (
+    DECK,
+    NUM_CARDS,
+    NUM_JESTERS,
+    NUM_RANKS,
+    NUM_WIZARDS,
+    Suit,
+    card_str,
+    is_jester,
+    is_wizard,
+    make_card,
+    parse_card,
+    rank_of,
+    suit_of,
+)
+
+SPECIALS = [c for c in DECK if is_wizard(c) or is_jester(c)]
+SUITED = [c for c in DECK if c not in SPECIALS]
+
+
+# --------------------------------------------------------------- deck composition
+def test_deck_has_60_cards() -> None:
+    assert NUM_CARDS == 60
+    assert len(DECK) == NUM_CARDS
+
+
+def test_card_ids_are_contiguous_from_zero() -> None:
+    assert sorted(DECK) == list(range(NUM_CARDS))
+
+
+def test_deck_is_immutable() -> None:
+    assert isinstance(DECK, tuple)
+
+
+def test_deck_composition() -> None:
+    assert len(Suit) == 4
+    assert NUM_RANKS == 13
+    assert NUM_WIZARDS == 4
+    assert NUM_JESTERS == 4
+    assert sum(is_wizard(c) for c in DECK) == NUM_WIZARDS
+    assert sum(is_jester(c) for c in DECK) == NUM_JESTERS
+    assert len(SUITED) == len(Suit) * NUM_RANKS
+
+
+def test_no_card_is_both_wizard_and_jester() -> None:
+    assert not any(is_wizard(c) and is_jester(c) for c in DECK)
+
+
+@pytest.mark.parametrize("suit", list(Suit))
+def test_each_suit_has_ranks_1_to_13_exactly_once(suit: Suit) -> None:
+    ranks = sorted(rank_of(c) for c in SUITED if suit_of(c) == suit)
+    assert ranks == list(range(1, NUM_RANKS + 1))
+
+
+# --------------------------------------------------------------- special cards
+@pytest.mark.parametrize("card", SPECIALS)
+def test_special_cards_have_no_suit(card: int) -> None:
+    assert suit_of(card) is None
+
+
+@pytest.mark.parametrize("card", SPECIALS)
+def test_rank_of_special_card_raises(card: int) -> None:
+    with pytest.raises(ValueError, match="rank"):
+        rank_of(card)
+
+
+@pytest.mark.parametrize("card", SUITED)
+def test_suited_cards_are_not_special(card: int) -> None:
+    assert suit_of(card) is not None
+    assert not is_wizard(card)
+    assert not is_jester(card)
+
+
+# --------------------------------------------------------------- construction
+@pytest.mark.parametrize("suit", list(Suit))
+@pytest.mark.parametrize("rank", list(range(1, NUM_RANKS + 1)))
+def test_make_card_round_trips(suit: Suit, rank: int) -> None:
+    card = make_card(suit, rank)
+    assert suit_of(card) == suit
+    assert rank_of(card) == rank
+
+
+def test_make_card_gives_distinct_ids() -> None:
+    cards = {make_card(s, r) for s in Suit for r in range(1, NUM_RANKS + 1)}
+    assert cards == set(SUITED)
+
+
+@pytest.mark.parametrize("rank", [0, 14, -1])
+def test_make_card_rejects_invalid_rank(rank: int) -> None:
+    with pytest.raises(ValueError, match="rank"):
+        make_card(Suit(0), rank)
+
+
+# --------------------------------------------------------------- invalid ids
+@pytest.mark.parametrize("card", [-1, NUM_CARDS, 1000])
+def test_out_of_range_card_id_raises(card: int) -> None:
+    with pytest.raises(ValueError, match="card"):
+        suit_of(card)
+    with pytest.raises(ValueError, match="card"):
+        rank_of(card)
+
+
+# --------------------------------------------------------------- string form
+def test_card_strings_are_unique() -> None:
+    strings = [card_str(c) for c in DECK]
+    assert len(set(strings)) == NUM_CARDS
+
+
+@pytest.mark.parametrize("card", list(DECK))
+def test_card_str_round_trips(card: int) -> None:
+    assert parse_card(card_str(card)) == card
+
+
+@pytest.mark.parametrize("text", ["", "XYZ", "not a card"])
+def test_parse_card_rejects_garbage(text: str) -> None:
+    with pytest.raises(ValueError, match="card"):
+        parse_card(text)
