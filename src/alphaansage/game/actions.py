@@ -32,9 +32,15 @@ these functions only apply them to a GameState. A round starts like this:
     BID           each PlaceBid records the seat's bid; after the
                   last one, go to PLAY with an empty first trick
                   led by the seat left of the dealer
+    PLAY          each PlayCard moves the card from the seat's
+                  hand to the current trick, and the seat to the
+                  left acts; the trick's last card credits the
+                  winner, moves the trick to trick_history and
+                  opens an empty trick that the winner leads
     ============  ==============================================
 
-Card play (the PLAY phase) is not handled yet.
+After the round's last trick every hand is empty and no action is legal:
+scoring the round and dealing the next one are not handled yet.
 """
 
 import dataclasses
@@ -44,6 +50,7 @@ from alphaansage.game.bidding import bidding_order, legal_bids, next_bidder
 from alphaansage.game.cards import NUM_CARDS, Suit
 from alphaansage.game.rounds import MIN_PLAYERS, first_player
 from alphaansage.game.state import GameState, Phase, Trick
+from alphaansage.game.tricks import legal_plays, trick_winner
 
 MAX_BID: int = NUM_CARDS // MIN_PLAYERS
 NUM_BIDS: int = MAX_BID + 1
@@ -139,6 +146,11 @@ def legal_actions(state: GameState) -> tuple[Action, ...]:
 
     - CHOOSE_TRUMP: a ChooseTrump for every suit.
     - BID: a PlaceBid for every bid from 0 to the round number.
+    - PLAY: a PlayCard for every card the seat to act may play to the
+      current trick, as tricks.legal_plays decides. Every copy of a Wizard
+      or Jester in the hand is listed; the action mask, not this function,
+      removes the duplicates. Once every trick of the round has been played
+      the hands are empty and there are no actions.
     - FINISHED: no actions.
 
     Args:
@@ -146,9 +158,6 @@ def legal_actions(state: GameState) -> tuple[Action, ...]:
 
     Returns:
         The legal actions, in ascending order of action ID.
-
-    Raises:
-        NotImplementedError: In the PLAY phase, which is not handled yet.
     """
     match state.phase:
         case Phase.CHOOSE_TRUMP:
@@ -156,7 +165,7 @@ def legal_actions(state: GameState) -> tuple[Action, ...]:
         case Phase.BID:
             return tuple(PlaceBid(bid) for bid in legal_bids(state.num_players, state.round_number))
         case Phase.PLAY:
-            raise NotImplementedError("Card play is not handled yet.")
+            return _legal_card_plays(state)
         case Phase.FINISHED:
             return ()
 
@@ -170,9 +179,18 @@ def apply(state: GameState, action: Action) -> GameState:
       seat in bidding order acts. Once every seat has bid, the round moves to
       PLAY: current_trick is an empty trick led by the seat left of the
       dealer, and that seat acts.
+    - PlayCard in PLAY: the card leaves the hand of the seat to act (the
+      rest of the hand keeps its order) and is added to the end of the
+      current trick. If the trick is not yet complete, the seat to the left
+      acts. If that was the trick's last card, tricks.trick_winner decides
+      the winner, the trick moves to the end of trick_history, the winner's
+      tricks_won goes up by 1, and current_trick becomes an empty trick led
+      by the winner, who acts. After the round's last trick this leaves
+      every hand empty, so legal_actions gives no actions.
 
-    Nothing else changes: the hands, the turned-up card, the tricks and the
-    scores are carried over.
+    Nothing else changes: the fields an action does not name above (such
+    as the turned-up card, the undealt cards and the scores) are carried
+    over.
 
     Args:
         state: The current state. It is not changed.
@@ -183,10 +201,10 @@ def apply(state: GameState, action: Action) -> GameState:
 
     Raises:
         ValueError: If the action is not legal in the state, for example a
-            bid during trump choice, a bid above the round number or any
-            action once the game is finished. The message names the action
-            and the phase.
-        NotImplementedError: In the PLAY phase, which is not handled yet.
+            bid during trump choice, a bid above the round number, a card
+            not in the hand of the seat to act, a card that fails to follow
+            suit, or any action once the game is finished. The message
+            names the action and the phase.
     """
     if action not in legal_actions(state):
         raise ValueError(f"{action!r} is not legal in the {state.phase.name} phase.")
@@ -213,7 +231,46 @@ def apply(state: GameState, action: Action) -> GameState:
                 current_trick=Trick(leader=lead, cards=()),
                 to_act=lead,
             )
-        case PlayCard():
-            # Unreachable: legal_actions raises in PLAY, the only phase where
-            # a card is legal.
-            raise NotImplementedError("Card play is not handled yet.")
+        case PlayCard(card):
+            return _play_card(state, card)
+
+
+def _legal_card_plays(state: GameState) -> tuple[PlayCard, ...]:
+    """Return the PlayCard actions legal in a PLAY state; see legal_actions."""
+    # Someone always acts, and a trick is always in progress, in the PLAY phase.
+    assert state.to_act is not None
+    assert state.current_trick is not None
+    hand = state.hands[state.to_act]
+    if not hand:
+        # Every trick of the round has been played.
+        return ()
+    cards = legal_plays(hand, state.current_trick.cards)
+    return tuple(PlayCard(card) for card in sorted(cards))
+
+
+def _play_card(state: GameState, card: int) -> GameState:
+    """Return the state after the seat to act plays a legal card; see apply."""
+    assert state.to_act is not None
+    assert state.current_trick is not None
+    n, seat = state.num_players, state.to_act
+
+    hands = list(state.hands)
+    hands[seat] = tuple(held for held in hands[seat] if held != card)
+    trick = Trick(leader=state.current_trick.leader, cards=(*state.current_trick.cards, card))
+
+    if len(trick.cards) < n:
+        return dataclasses.replace(
+            state, hands=tuple(hands), current_trick=trick, to_act=(seat + 1) % n
+        )
+
+    winner = trick_winner(trick.cards, trick.leader, state.trump)
+    tricks_won = list(state.tricks_won)
+    tricks_won[winner] += 1
+    return dataclasses.replace(
+        state,
+        hands=tuple(hands),
+        current_trick=Trick(leader=winner, cards=()),
+        trick_history=(*state.trick_history, trick),
+        tricks_won=tuple(tricks_won),
+        to_act=winner,
+    )
