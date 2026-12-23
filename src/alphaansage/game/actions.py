@@ -50,6 +50,7 @@ from alphaansage.game.bidding import bidding_order, legal_bids, next_bidder
 from alphaansage.game.cards import NUM_CARDS, Suit
 from alphaansage.game.rounds import MIN_PLAYERS, first_player
 from alphaansage.game.state import GameState, Phase, Trick
+from alphaansage.game.tricks import legal_plays, trick_winner
 
 MAX_BID: int = NUM_CARDS // MIN_PLAYERS
 NUM_BIDS: int = MAX_BID + 1
@@ -157,10 +158,6 @@ def legal_actions(state: GameState) -> tuple[Action, ...]:
 
     Returns:
         The legal actions, in ascending order of action ID.
-
-    Raises:
-        NotImplementedError: In the PLAY phase, until card play is
-            implemented.
     """
     match state.phase:
         case Phase.CHOOSE_TRUMP:
@@ -208,8 +205,6 @@ def apply(state: GameState, action: Action) -> GameState:
             not in the hand of the seat to act, a card that fails to follow
             suit, or any action once the game is finished. The message
             names the action and the phase.
-        NotImplementedError: In the PLAY phase, until card play is
-            implemented.
     """
     if action not in legal_actions(state):
         raise ValueError(f"{action!r} is not legal in the {state.phase.name} phase.")
@@ -242,9 +237,40 @@ def apply(state: GameState, action: Action) -> GameState:
 
 def _legal_card_plays(state: GameState) -> tuple[PlayCard, ...]:
     """Return the PlayCard actions legal in a PLAY state; see legal_actions."""
-    raise NotImplementedError("Card play is not implemented yet.")
+    # Someone always acts, and a trick is always in progress, in the PLAY phase.
+    assert state.to_act is not None
+    assert state.current_trick is not None
+    hand = state.hands[state.to_act]
+    if not hand:
+        # Every trick of the round has been played.
+        return ()
+    cards = legal_plays(hand, state.current_trick.cards)
+    return tuple(PlayCard(card) for card in sorted(cards))
 
 
 def _play_card(state: GameState, card: int) -> GameState:
     """Return the state after the seat to act plays a legal card; see apply."""
-    raise NotImplementedError("Card play is not implemented yet.")
+    assert state.to_act is not None
+    assert state.current_trick is not None
+    n, seat = state.num_players, state.to_act
+
+    hands = list(state.hands)
+    hands[seat] = tuple(held for held in hands[seat] if held != card)
+    trick = Trick(leader=state.current_trick.leader, cards=(*state.current_trick.cards, card))
+
+    if len(trick.cards) < n:
+        return dataclasses.replace(
+            state, hands=tuple(hands), current_trick=trick, to_act=(seat + 1) % n
+        )
+
+    winner = trick_winner(trick.cards, trick.leader, state.trump)
+    tricks_won = list(state.tricks_won)
+    tricks_won[winner] += 1
+    return dataclasses.replace(
+        state,
+        hands=tuple(hands),
+        current_trick=Trick(leader=winner, cards=()),
+        trick_history=(*state.trick_history, trick),
+        tricks_won=tuple(tricks_won),
+        to_act=winner,
+    )
