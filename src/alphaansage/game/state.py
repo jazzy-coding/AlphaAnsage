@@ -122,7 +122,49 @@ def new_game(num_players: int, seed: int) -> GameState:
         ValueError: If the player count is outside MIN_PLAYERS to
             MAX_PLAYERS.
     """
-    raise NotImplementedError
+    num_rounds(num_players)  # Raises for a bad player count - logic is weird here.
+    round_number = 1
+    deck = _round_deck(seed, round_number)
+    dealt = deal(deck, num_players, round_number)
+    turned_up = dealt.turned_up
+    first_round_dealer = dealer(num_players, round_number)
+
+    if dealer_chooses_trump(turned_up):
+        phase, trump, to_act = Phase.CHOOSE_TRUMP, None, first_round_dealer
+    else:
+        phase = Phase.BID
+        trump = trump_suit(turned_up)
+        to_act = first_player(num_players, round_number)
+
+    # deal uses num_players * round_number cards, then turns up the next one.
+    used = num_players * round_number + (0 if turned_up is None else 1)
+    return GameState(
+        seed=seed,
+        num_players=num_players,
+        round_number=round_number,
+        dealer=first_round_dealer,
+        phase=phase,
+        hands=dealt.hands,
+        undealt=tuple(deck[used:]),
+        turned_up=turned_up,
+        trump=trump,
+        bids=(None,) * num_players,
+        current_trick=None,
+        trick_history=(),
+        tricks_won=(0,) * num_players,
+        scores=(0,) * num_players,
+        to_act=to_act,
+    )
+
+
+def _round_deck(seed: int, round_number: int) -> list[int]:
+    """Return the shuffled deck for one round of a game.
+
+    The order depends only on the game seed and the round number, so play in
+    earlier rounds cannot change a later deal. A string seed is used because
+    random.Random rejects tuples; string seeds hash the same on every run.
+    """
+    return shuffled_deck(random.Random(f"{seed}:{round_number}"))
 
 
 def validate_state(state: GameState) -> None:
@@ -156,4 +198,92 @@ def validate_state(state: GameState) -> None:
         ValueError: If any invariant does not hold, with a message saying
             which one.
     """
-    raise NotImplementedError
+    n = state.num_players
+    r = state.round_number
+
+    # Players, round and dealer. These come first: everything below indexes
+    # by seat or depends on the round.
+    if not MIN_PLAYERS <= n <= MAX_PLAYERS:
+        raise ValueError(f"Invalid player count: {n}")
+    if not 1 <= r <= num_rounds(n):
+        raise ValueError(f"Invalid round for {n} players: {r}")
+    if state.dealer != dealer(n, r):
+        raise ValueError(f"Seat {dealer(n, r)} deals round {r}, not seat {state.dealer}.")
+
+    # One entry per seat.
+    for name, per_seat in (
+        ("hands", state.hands),
+        ("bids", state.bids),
+        ("tricks_won", state.tricks_won),
+        ("scores", state.scores),
+    ):
+        if len(per_seat) != n:
+            raise ValueError(f"{name} has {len(per_seat)} entries, not one per seat ({n}).")
+
+    # Every card exactly once. Sorting against DECK also catches IDs out of range.
+    cards = [card for hand in state.hands for card in hand]
+    cards.extend(state.undealt)
+    if state.turned_up is not None:
+        cards.append(state.turned_up)
+    if state.current_trick is not None:
+        cards.extend(state.current_trick.cards)
+    for trick in state.trick_history:
+        cards.extend(trick.cards)
+    if sorted(cards) != list(DECK):
+        raise ValueError("The state must hold every card ID exactly once.")
+
+    # Who acts.
+    if state.phase == Phase.FINISHED:
+        if state.to_act is not None:
+            raise ValueError("No one acts once the game is finished.")
+    elif state.to_act is None or not 0 <= state.to_act < n:
+        raise ValueError(f"to_act must be a seat, not {state.to_act}.")
+
+    # Bids and tricks.
+    if any(bid is not None and not is_legal_bid(n, r, bid) for bid in state.bids):
+        raise ValueError(f"Every bid must be from 0 to {r}.")
+    if sum(state.tricks_won) != len(state.trick_history):
+        raise ValueError("The tricks won must add up to the tricks played.")
+
+    # Phase rules.
+    wizard_up = state.turned_up is not None and is_wizard(state.turned_up)
+
+    if state.phase == Phase.CHOOSE_TRUMP:
+        if not wizard_up:
+            raise ValueError("The dealer chooses trump only when a Wizard is turned up.")
+        if state.trump is not None:
+            raise ValueError("Trump cannot be set before the dealer chooses it.")
+        if any(bid is not None for bid in state.bids):
+            raise ValueError("No seat bids before trump is chosen.")
+        if state.to_act != state.dealer:
+            raise ValueError("The dealer must act to choose trump.")
+
+    if state.phase in (Phase.BID, Phase.PLAY):
+        # trump_suit raises for a Wizard with no chosen suit, so check it first.
+        if wizard_up:
+            if state.trump is None:
+                raise ValueError("A Wizard is turned up, so the dealer must have chosen trump.")
+        elif state.trump != trump_suit(state.turned_up):
+            raise ValueError(f"Trump must be {trump_suit(state.turned_up)}, not {state.trump}.")
+
+    if state.phase == Phase.BID:
+        order = bidding_order(n, r)
+        made = sum(bid is not None for bid in state.bids)
+        if any(state.bids[seat] is None for seat in order[:made]):
+            raise ValueError("Seats must bid in bidding order.")
+        if made == n:
+            raise ValueError("Every seat has bid, so bidding is over.")
+        if state.to_act != order[made]:
+            raise ValueError(f"Seat {order[made]} bids next, not seat {state.to_act}.")
+
+    if state.phase in (Phase.CHOOSE_TRUMP, Phase.BID):
+        if state.trick_history or state.current_trick is not None:
+            raise ValueError("No trick is played before bidding ends.")
+        if any(len(hand) != r for hand in state.hands):
+            raise ValueError(f"Every hand must hold {r} cards before play starts.")
+
+    if state.phase == Phase.PLAY:
+        if any(bid is None for bid in state.bids):
+            raise ValueError("Every seat must bid before play starts.")
+        if state.current_trick is None:
+            raise ValueError("A trick must be in progress during play.")
