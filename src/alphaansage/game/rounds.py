@@ -49,9 +49,9 @@ def hand_size(num_players: int, round_number: int) -> int:
         ValueError: If the player count is outside MIN_PLAYERS to
             MAX_PLAYERS, or the round is outside 1 to num_rounds(num_players).
     """
-    if (
-        (MIN_PLAYERS <= num_players <= MAX_PLAYERS) and
-        (1 <= round_number <= num_rounds(num_players))):
+    if (MIN_PLAYERS <= num_players <= MAX_PLAYERS) and (
+        1 <= round_number <= num_rounds(num_players)
+    ):
         return round_number
     else:
         raise ValueError("Number of players must be in [3, 6] and round number must be valid.")
@@ -74,7 +74,12 @@ def dealer(num_players: int, round_number: int) -> int:
         ValueError: If the player count is outside MIN_PLAYERS to
             MAX_PLAYERS, or the round is outside 1 to num_rounds(num_players).
     """
-    raise NotImplementedError
+    if (MIN_PLAYERS <= num_players <= MAX_PLAYERS) and (
+        1 <= round_number <= num_rounds(num_players)
+    ):
+        return (round_number - 1) % num_players
+    else:
+        raise ValueError("Number of players must be in [3, 6] and round number must be valid.")
 
 
 def first_player(num_players: int, round_number: int) -> int:
@@ -93,4 +98,4 @@ def first_player(num_players: int, round_number: int) -> int:
         ValueError: If the player count is outside MIN_PLAYERS to
             MAX_PLAYERS, or the round is outside 1 to num_rounds(num_players).
     """
-    raise NotImplementedError
+    return (dealer(num_players, round_number) + 1) % num_players
