@@ -14,8 +14,8 @@ first Jester.
 
 from collections.abc import Sequence
 
-from alphaansage.game.cards import NUM_CARDS, Suit, is_jester, suit_of
-from alphaansage.game.rounds import MAX_PLAYERS
+from alphaansage.game.cards import NUM_CARDS, Suit, is_jester, is_wizard, rank_of, suit_of
+from alphaansage.game.rounds import MAX_PLAYERS, MIN_PLAYERS
 
 
 def _check_cards(cards: Sequence[int]) -> None:
@@ -32,6 +32,17 @@ def _check_trick(trick: Sequence[int]) -> None:
     if len(trick) >= MAX_PLAYERS:
         raise ValueError(f"A trick in progress holds fewer than {MAX_PLAYERS} cards.")
     _check_cards(trick)
+
+
+def _first_led_suit(trick: Sequence[int]) -> Suit | None:
+    """Return the led suit of a trick without checking it; see led_suit."""
+    for card in trick:
+        if is_jester(card):
+            continue
+        # The first card that is not a Jester decides: a Wizard has no suit,
+        # so suit_of gives None and the trick has no led suit.
+        return suit_of(card)
+    return None
 
 
 def led_suit(trick: Sequence[int]) -> Suit | None:
@@ -54,13 +65,7 @@ def led_suit(trick: Sequence[int]) -> Suit | None:
             more than once, or the trick holds MAX_PLAYERS or more cards.
     """
     _check_trick(trick)
-    for card in trick:
-        if is_jester(card):
-            continue
-        # The first card that is not a Jester decides: a Wizard has no suit,
-        # so suit_of gives None and the trick has no led suit.
-        return suit_of(card)
-    return None
+    return _first_led_suit(trick)
 
 
 def legal_plays(hand: Sequence[int], trick: Sequence[int]) -> tuple[int, ...]:
@@ -119,4 +124,33 @@ def trick_winner(trick: Sequence[int], leader: int, trump: Suit | None) -> int:
             MAX_PLAYERS cards, any card ID is out of range, the trick holds a
             card more than once, or the leader is outside 0 to len(trick) - 1.
     """
-    raise NotImplementedError
+    if not MIN_PLAYERS <= len(trick) <= MAX_PLAYERS:
+        raise ValueError("trick length is not in a valid range.")
+
+    _check_cards(trick)
+
+    if not 0 <= leader < len(trick):
+        raise ValueError("leader is not in a valid range")
+
+    # A completed trick may hold MAX_PLAYERS cards, which led_suit rejects.
+    led = _first_led_suit(trick)
+
+    def strength(position: int) -> tuple[int, int]:
+        card = trick[position]
+        if is_wizard(card):
+            return (3, 0)
+        # Check for Jesters before comparing suits: suit_of gives None for
+        # them, which would match a trump or led suit of None.
+        if is_jester(card):
+            return (0, 0)
+        suit = suit_of(card)
+        if suit == trump:
+            return (2, rank_of(card))
+        if suit == led:
+            return (1, rank_of(card))
+        return (0, 0)
+
+    # max keeps the first of equal keys, so the first Wizard wins, and a
+    # trick of only Jesters goes to the first Jester.
+    winner = max(range(len(trick)), key=strength)
+    return (leader + winner) % len(trick)
