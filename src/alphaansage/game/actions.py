@@ -55,8 +55,9 @@ from dataclasses import dataclass
 
 from alphaansage.game.bidding import bidding_order, legal_bids, next_bidder
 from alphaansage.game.cards import NUM_CARDS, Suit
-from alphaansage.game.rounds import MIN_PLAYERS, first_player
-from alphaansage.game.state import GameState, Phase, Trick
+from alphaansage.game.rounds import MIN_PLAYERS, first_player, num_rounds
+from alphaansage.game.scoring import round_score
+from alphaansage.game.state import GameState, Phase, Trick, start_round
 from alphaansage.game.tricks import legal_plays, trick_winner
 
 MAX_BID: int = NUM_CARDS // MIN_PLAYERS
@@ -265,7 +266,7 @@ def is_terminal(state: GameState) -> bool:
     Returns:
         True in the FINISHED phase, otherwise False.
     """
-    raise NotImplementedError
+    return state.phase == Phase.FINISHED
 
 
 def returns(state: GameState) -> tuple[int, ...]:
@@ -286,7 +287,9 @@ def returns(state: GameState) -> tuple[int, ...]:
             is_terminal(state) is False. The message says the game is not
             finished.
     """
-    raise NotImplementedError
+    if not is_terminal(state):
+        raise ValueError(f"The game is not finished: it is in the {state.phase.name} phase.")
+    return state.scores
 
 
 def _legal_card_plays(state: GameState) -> tuple[PlayCard, ...]:
@@ -294,11 +297,8 @@ def _legal_card_plays(state: GameState) -> tuple[PlayCard, ...]:
     # Someone always acts, and a trick is always in progress, in the PLAY phase.
     assert state.to_act is not None
     assert state.current_trick is not None
-    hand = state.hands[state.to_act]
-    if not hand:
-        # Every trick of the round has been played.
-        return ()
-    cards = legal_plays(hand, state.current_trick.cards)
+    # The round's last trick ends it, so the seat to act always holds a card.
+    cards = legal_plays(state.hands[state.to_act], state.current_trick.cards)
     return tuple(PlayCard(card) for card in sorted(cards))
 
 
@@ -320,13 +320,41 @@ def _play_card(state: GameState, card: int) -> GameState:
     winner = trick_winner(trick.cards, trick.leader, state.trump)
     tricks_won = list(state.tricks_won)
     tricks_won[winner] += 1
-    # TODO(#17): after the round's last trick, score the round and deal the
-    # next one, or finish the game after the final round; see apply.
+    trick_history = (*state.trick_history, trick)
+
+    if len(trick_history) < state.round_number:
+        return dataclasses.replace(
+            state,
+            hands=tuple(hands),
+            current_trick=Trick(leader=winner, cards=()),
+            trick_history=trick_history,
+            tricks_won=tuple(tricks_won),
+            to_act=winner,
+        )
+
+    # That was the round's last trick: score the round.
+    points = tuple(
+        round_score(bid, won) for bid, won in zip(_made_bids(state), tricks_won, strict=True)
+    )
+    round_scores = (*state.round_scores, points)
+    if state.round_number < num_rounds(n):
+        return start_round(n, state.seed, state.round_number + 1, round_scores)
+
     return dataclasses.replace(
         state,
+        phase=Phase.FINISHED,
         hands=tuple(hands),
-        current_trick=Trick(leader=winner, cards=()),
-        trick_history=(*state.trick_history, trick),
+        current_trick=None,
+        trick_history=trick_history,
         tricks_won=tuple(tricks_won),
-        to_act=winner,
+        scores=tuple(total + gained for total, gained in zip(state.scores, points, strict=True)),
+        round_scores=round_scores,
+        to_act=None,
     )
+
+
+def _made_bids(state: GameState) -> tuple[int, ...]:
+    """Return every seat's bid in a PLAY state, where every seat has bid."""
+    bids = tuple(bid for bid in state.bids if bid is not None)
+    assert len(bids) == state.num_players  # Every seat bids before play starts.
+    return bids

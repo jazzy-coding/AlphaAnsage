@@ -217,7 +217,13 @@ def start_round(
     # Check in argument order, so the first bad argument is the one reported.
     if not 1 <= round_number <= num_rounds(num_players):  # num_rounds checks the players.
         raise ValueError(f"Invalid round for {num_players} players: {round_number}")
-    # TODO(#17): check that round_scores has round_number - 1 rows of one entry per seat.
+    if len(round_scores) != round_number - 1:
+        raise ValueError(
+            f"round_scores has {len(round_scores)} rows, not one per earlier round "
+            f"({round_number - 1})."
+        )
+    if any(len(row) != num_players for row in round_scores):
+        raise ValueError(f"Every row of round_scores must have one entry per seat ({num_players}).")
     history = tuple(tuple(row) for row in round_scores)
     scores = tuple(sum(row[seat] for row in history) for seat in range(num_players))
 
@@ -326,6 +332,18 @@ def validate_state(state: GameState) -> None:
         if len(per_seat) != n:
             raise ValueError(f"{name} has {len(per_seat)} entries, not one per seat ({n}).")
 
+    # One row of round scores per scored round, adding up to the scores.
+    scored = r if state.phase == Phase.FINISHED else r - 1
+    if len(state.round_scores) != scored:
+        raise ValueError(
+            f"round_scores has {len(state.round_scores)} rows, not one per scored round ({scored})."
+        )
+    if any(len(row) != n for row in state.round_scores):
+        raise ValueError(f"Every row of round_scores must have one entry per seat ({n}).")
+    totals = tuple(sum(row[seat] for row in state.round_scores) for seat in range(n))
+    if state.scores != totals:
+        raise ValueError(f"scores must be the round_scores added up, {totals}, not {state.scores}.")
+
     # Every card exactly once. Sorting against DECK also catches IDs out of range.
     cards = [card for hand in state.hands for card in hand]
     cards.extend(state.undealt)
@@ -388,13 +406,22 @@ def validate_state(state: GameState) -> None:
         if any(len(hand) != r for hand in state.hands):
             raise ValueError(f"Every hand must hold {r} cards before play starts.")
 
+    if state.phase in (Phase.PLAY, Phase.FINISHED) and any(bid is None for bid in state.bids):
+        raise ValueError("Every seat must bid before play starts.")
+
     if state.phase == Phase.PLAY:
-        if any(bid is None for bid in state.bids):
-            raise ValueError("Every seat must bid before play starts.")
         if state.current_trick is None:
             raise ValueError("A trick must be in progress during play.")
+        if len(state.trick_history) >= r:
+            raise ValueError(f"Every trick of round {r} has been played, so the round is over.")
 
-    # TODO(#17): check round_scores, the trick count in PLAY and the FINISHED rules above.
+    if state.phase == Phase.FINISHED:
+        if r != num_rounds(n):
+            raise ValueError(f"The game finishes in round {num_rounds(n)}, not round {r}.")
+        if state.current_trick is not None:
+            raise ValueError("No trick is in progress once the game is finished.")
+        if len(state.trick_history) != r:
+            raise ValueError(f"All {r} tricks of the final round must have been played.")
 
 
 def information_state(state: GameState, seat: int) -> InformationState:
