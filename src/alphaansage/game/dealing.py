@@ -8,7 +8,8 @@ numbered from 1.
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from alphaansage.game.cards import Suit
+from alphaansage.game.cards import DECK, Suit, is_wizard, suit_of
+from alphaansage.game.rounds import first_player, hand_size
 
 
 @dataclass(frozen=True)
@@ -48,7 +49,18 @@ def deal(deck: Sequence[int], num_players: int, round_number: int) -> Deal:
             MAX_PLAYERS, the round is outside 1 to num_rounds(num_players), or
             the deck does not hold every card ID exactly once.
     """
-    raise NotImplementedError
+    size = hand_size(num_players, round_number)
+    if sorted(deck) != list(DECK):
+        raise ValueError("The deck must hold every card ID exactly once.")
+
+    start = first_player(num_players, round_number)
+    hands: list[list[int]] = [[] for _ in range(num_players)]
+    for i in range(num_players * size):
+        hands[(start + i) % num_players].append(deck[i])
+
+    used = num_players * size
+    turned_up = deck[used] if used < len(deck) else None
+    return Deal(hands=tuple(tuple(hand) for hand in hands), turned_up=turned_up)
 
 
 def dealer_chooses_trump(turned_up: int | None) -> bool:
@@ -65,7 +77,10 @@ def dealer_chooses_trump(turned_up: int | None) -> bool:
     Raises:
         ValueError: If the card ID is out of range.
     """
-    raise NotImplementedError
+    if turned_up is None:
+        return False
+    suit_of(turned_up)  # Raises for an out-of-range card ID.
+    return is_wizard(turned_up)
 
 
 def trump_suit(turned_up: int | None, chosen: Suit | None = None) -> Suit | None:
@@ -87,4 +102,12 @@ def trump_suit(turned_up: int | None, chosen: Suit | None = None) -> Suit | None
         ValueError: If the card ID is out of range, a Wizard is turned up and
             no suit is chosen, or a suit is chosen when no Wizard is turned up.
     """
-    raise NotImplementedError
+    if dealer_chooses_trump(turned_up):
+        if chosen is None:
+            raise ValueError("A Wizard is turned up, so the dealer must choose a trump suit.")
+        return chosen
+    if chosen is not None:
+        raise ValueError("A trump suit can only be chosen when a Wizard is turned up.")
+    if turned_up is None:
+        return None
+    return suit_of(turned_up)
