@@ -1,0 +1,338 @@
+"""Unit tests for alphaansage.game.state.
+
+The hand-built states use 3 players in round 2, dealt from the unshuffled
+deck: seat 1 deals, seat 2 bids and leads first, the hands are
+((1, 4), (2, 5), (0, 3)) and R6 is turned up, so red is trump.
+"""
+
+import dataclasses
+import random
+from typing import Any
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from alphaansage.game.cards import DECK, NUM_CARDS, Suit, is_wizard, parse_card
+from alphaansage.game.dealing import deal, trump_suit
+from alphaansage.game.rounds import MAX_PLAYERS, MIN_PLAYERS, num_rounds
+from alphaansage.game.state import GameState, Phase, Trick, new_game, validate_state
+
+PLAYER_COUNTS = list(range(MIN_PLAYERS, MAX_PLAYERS + 1))
+BAD_PLAYER_COUNTS = [-1, 0, 1, 2, 7, 10]
+
+valid_players = st.integers(MIN_PLAYERS, MAX_PLAYERS)
+seeds = st.integers(0, 2**32 - 1)
+
+WIZARD = parse_card("W1")
+
+
+def dealt_state(deck: tuple[int, ...] = DECK, **changes: Any) -> GameState:
+    """Return a valid BID state for 3 players in round 2, then apply changes.
+
+    Seat 2 has bid 1 and seat 0 is to act. With a Wizard turned up, trump is
+    set to blue, as if the dealer had chosen it.
+    """
+    dealt = deal(deck, 3, 2)
+    assert dealt.turned_up is not None
+    turned_up = dealt.turned_up
+    state = GameState(
+        seed=0,
+        num_players=3,
+        round_number=2,
+        dealer=1,
+        phase=Phase.BID,
+        hands=dealt.hands,
+        undealt=tuple(deck[7:]),
+        turned_up=turned_up,
+        trump=Suit.BLUE if is_wizard(turned_up) else trump_suit(turned_up),
+        bids=(None, None, 1),
+        current_trick=None,
+        trick_history=(),
+        tricks_won=(0, 0, 0),
+        scores=(0, 0, 0),
+        to_act=0,
+    )
+    return dataclasses.replace(state, **changes)
+
+
+def wizard_deck() -> tuple[int, ...]:
+    """Return a full deck that turns up a Wizard for 3 players in round 2."""
+    deck = [card for card in DECK if card != WIZARD]
+    deck.insert(6, WIZARD)
+    return tuple(deck)
+
+
+def choose_trump_state(**changes: Any) -> GameState:
+    """Return a valid CHOOSE_TRUMP state, then apply changes."""
+    state = dealt_state(
+        wizard_deck(), phase=Phase.CHOOSE_TRUMP, trump=None, bids=(None, None, None), to_act=1
+    )
+    return dataclasses.replace(state, **changes)
+
+
+def play_state(**changes: Any) -> GameState:
+    """Return a valid PLAY state, then apply changes.
+
+    Every seat has bid, seat 2 has led J1 to the first trick, and seat 0 is
+    to act.
+    """
+    state = dealt_state(
+        phase=Phase.PLAY,
+        hands=((1, 4), (2, 5), (3,)),
+        bids=(1, 0, 2),
+        current_trick=Trick(leader=2, cards=(0,)),
+        to_act=0,
+    )
+    return dataclasses.replace(state, **changes)
+
+
+def finished_state(**changes: Any) -> GameState:
+    """Return a valid FINISHED state for 3 players, then apply changes.
+
+    Every card has been played in the final round's 20 tricks.
+    """
+    state = GameState(
+        seed=0,
+        num_players=3,
+        round_number=20,
+        dealer=1,
+        phase=Phase.FINISHED,
+        hands=((), (), ()),
+        undealt=(),
+        turned_up=None,
+        trump=None,
+        bids=(10, 5, 5),
+        current_trick=None,
+        trick_history=tuple(Trick(leader=0, cards=DECK[i : i + 3]) for i in range(0, 60, 3)),
+        tricks_won=(10, 5, 5),
+        scores=(150, 70, -30),
+        to_act=None,
+    )
+    return dataclasses.replace(state, **changes)
+
+
+def all_cards(state: GameState) -> list[int]:
+    """Return every card in a new game: the hands, turned-up and undealt cards."""
+    cards = [card for hand in state.hands for card in hand]
+    cards.extend(state.undealt)
+    if state.turned_up is not None:
+        cards.append(state.turned_up)
+    return cards
+
+
+# --------------------------------------------------------------- new_game: validity
+@given(valid_players, seeds)
+def test_new_game_is_valid(players: int, seed: int) -> None:
+    validate_state(new_game(players, seed))
+
+
+@pytest.mark.parametrize("players", PLAYER_COUNTS)
+def test_new_game_is_valid_at_every_player_count(players: int) -> None:
+    for seed in range(20):
+        validate_state(new_game(players, seed))
+
+
+@pytest.mark.parametrize("players", BAD_PLAYER_COUNTS)
+def test_new_game_rejects_bad_player_count(players: int) -> None:
+    with pytest.raises(ValueError, match="player"):
+        new_game(players, 0)
+
+
+# --------------------------------------------------------------- new_game: fields
+@given(valid_players, seeds)
+def test_new_game_starts_round_one(players: int, seed: int) -> None:
+    state = new_game(players, seed)
+    assert state.seed == seed
+    assert state.num_players == players
+    assert state.round_number == 1
+    assert state.dealer == 0
+
+
+@given(valid_players, seeds)
+def test_new_game_deals_one_card_to_each_seat(players: int, seed: int) -> None:
+    state = new_game(players, seed)
+    assert len(state.hands) == players
+    assert all(len(hand) == 1 for hand in state.hands)
+
+
+@given(valid_players, seeds)
+def test_new_game_holds_every_card_once(players: int, seed: int) -> None:
+    state = new_game(players, seed)
+    assert state.turned_up is not None
+    assert sorted(all_cards(state)) == list(DECK)
+    assert len(state.undealt) == NUM_CARDS - players - 1
+
+
+@given(valid_players, seeds)
+def test_new_game_has_no_bids_tricks_or_points(players: int, seed: int) -> None:
+    state = new_game(players, seed)
+    assert state.bids == (None,) * players
+    assert state.current_trick is None
+    assert state.trick_history == ()
+    assert state.tricks_won == (0,) * players
+    assert state.scores == (0,) * players
+
+
+@given(valid_players, seeds)
+def test_new_game_phase_follows_the_turned_up_card(players: int, seed: int) -> None:
+    state = new_game(players, seed)
+    assert state.turned_up is not None
+    if is_wizard(state.turned_up):
+        assert state.phase == Phase.CHOOSE_TRUMP
+        assert state.trump is None
+        assert state.to_act == 0
+    else:
+        assert state.phase == Phase.BID
+        assert state.trump == trump_suit(state.turned_up)
+        assert state.to_act == 1
+
+
+@pytest.mark.parametrize("players", PLAYER_COUNTS)
+def test_new_game_can_start_in_either_phase(players: int) -> None:
+    phases = {new_game(players, seed).phase for seed in range(2000)}
+    assert phases == {Phase.CHOOSE_TRUMP, Phase.BID}
+
+
+# --------------------------------------------------------------- new_game: seeding
+@given(valid_players, seeds)
+def test_same_seed_gives_same_game(players: int, seed: int) -> None:
+    assert new_game(players, seed) == new_game(players, seed)
+
+
+@pytest.mark.parametrize("players", PLAYER_COUNTS)
+def test_different_seeds_give_different_deals(players: int) -> None:
+    games = [new_game(players, seed) for seed in range(20)]
+    assert len({(game.hands, game.undealt) for game in games}) > 1
+
+
+def test_new_game_ignores_the_global_random_state() -> None:
+    random.seed(1)
+    first = new_game(4, 123)
+    random.seed(2)
+    second = new_game(4, 123)
+    assert first == second
+
+
+@pytest.mark.parametrize("seed", [-1, -(2**40), 2**64])
+def test_new_game_accepts_any_int_seed(seed: int) -> None:
+    validate_state(new_game(4, seed))
+
+
+# --------------------------------------------------------------- immutability
+def test_state_is_frozen() -> None:
+    state = dealt_state()
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        state.to_act = 1  # type: ignore[misc]
+
+
+def test_trick_is_frozen() -> None:
+    trick = Trick(leader=0, cards=(1, 2))
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        trick.leader = 1  # type: ignore[misc]
+
+
+@given(valid_players, seeds)
+def test_new_game_uses_tuples_throughout(players: int, seed: int) -> None:
+    state = new_game(players, seed)
+    for field in (state.hands, state.undealt, state.bids, state.trick_history):
+        assert isinstance(field, tuple)
+    assert all(isinstance(hand, tuple) for hand in state.hands)
+    assert isinstance(state.tricks_won, tuple)
+    assert isinstance(state.scores, tuple)
+
+
+def test_equal_states_hash_equally() -> None:
+    assert hash(play_state()) == hash(play_state())
+    assert len({play_state(), play_state(), dealt_state()}) == 2
+
+
+# --------------------------------------------------------------- validate_state: valid states
+@pytest.mark.parametrize(
+    "state",
+    [
+        pytest.param(dealt_state(), id="bid"),
+        pytest.param(dealt_state(bids=(None, None, None), to_act=2), id="bid-none-yet"),
+        pytest.param(dealt_state(bids=(0, None, 2), to_act=1), id="bid-dealer-last"),
+        pytest.param(choose_trump_state(), id="choose-trump"),
+        pytest.param(play_state(), id="play"),
+        pytest.param(finished_state(), id="finished"),
+    ],
+)
+def test_valid_states_pass(state: GameState) -> None:
+    validate_state(state)
+
+
+@pytest.mark.parametrize("suit", list(Suit))
+def test_any_chosen_suit_is_valid_after_a_wizard(suit: Suit) -> None:
+    validate_state(dealt_state(wizard_deck(), trump=suit))
+
+
+# --------------------------------------------------------------- validate_state: broken states
+@pytest.mark.parametrize(
+    "state",
+    [
+        # Players, round and dealer.
+        pytest.param(dealt_state(num_players=2), id="too-few-players"),
+        pytest.param(dealt_state(num_players=7), id="too-many-players"),
+        pytest.param(dealt_state(round_number=0), id="round-zero"),
+        pytest.param(dealt_state(round_number=num_rounds(3) + 1), id="round-past-last"),
+        pytest.param(dealt_state(dealer=0), id="wrong-dealer"),
+        # One entry per seat.
+        pytest.param(dealt_state(hands=((1, 4), (2, 5))), id="hands-short"),
+        pytest.param(dealt_state(bids=(None, 1)), id="bids-short"),
+        pytest.param(dealt_state(tricks_won=(0, 0, 0, 0)), id="tricks-won-long"),
+        pytest.param(dealt_state(scores=(0, 0)), id="scores-short"),
+        # Every card exactly once.
+        pytest.param(dealt_state(undealt=DECK[8:]), id="card-missing"),
+        pytest.param(dealt_state(undealt=DECK[6:]), id="card-twice"),
+        pytest.param(dealt_state(undealt=(*DECK[7:], NUM_CARDS)), id="card-too-high"),
+        pytest.param(dealt_state(undealt=(-1, *DECK[8:])), id="card-negative"),
+        # Who acts.
+        pytest.param(dealt_state(to_act=None), id="no-one-to-act"),
+        pytest.param(dealt_state(to_act=3), id="to-act-not-a-seat"),
+        pytest.param(finished_state(to_act=0), id="finished-someone-to-act"),
+        # Bids and tricks.
+        pytest.param(play_state(bids=(3, 0, 2)), id="bid-too-high"),
+        pytest.param(play_state(bids=(-1, 0, 2)), id="bid-negative"),
+        pytest.param(play_state(tricks_won=(1, 0, 0)), id="tricks-won-not-played"),
+        # CHOOSE_TRUMP.
+        pytest.param(
+            dealt_state(phase=Phase.CHOOSE_TRUMP, trump=None, bids=(None,) * 3, to_act=1),
+            id="choose-without-wizard",
+        ),
+        pytest.param(choose_trump_state(trump=Suit.RED), id="choose-trump-already-set"),
+        pytest.param(choose_trump_state(bids=(None, None, 1), to_act=1), id="choose-after-a-bid"),
+        pytest.param(choose_trump_state(to_act=2), id="choose-not-dealer"),
+        # BID.
+        pytest.param(dealt_state(trump=Suit.BLUE), id="bid-wrong-trump"),
+        pytest.param(dealt_state(trump=None), id="bid-trump-missing"),
+        pytest.param(dealt_state(wizard_deck(), trump=None), id="bid-wizard-trump-unchosen"),
+        pytest.param(dealt_state(bids=(None, 1, None), to_act=0), id="bid-out-of-order"),
+        pytest.param(dealt_state(to_act=1), id="bid-wrong-seat"),
+        pytest.param(dealt_state(bids=(0, 1, 2), to_act=2), id="bid-everyone-has-bid"),
+        pytest.param(dealt_state(current_trick=Trick(leader=2, cards=())), id="bid-trick-started"),
+        pytest.param(
+            dealt_state(hands=((1,), (2, 5), (0, 3)), undealt=(4, *DECK[7:])),
+            id="bid-hand-short",
+        ),
+        pytest.param(
+            dealt_state(
+                hands=((1, 4), (2, 5), (3,)),
+                current_trick=None,
+                trick_history=(Trick(leader=2, cards=(0,)),),
+            ),
+            id="bid-trick-in-history",
+        ),
+        # PLAY.
+        pytest.param(play_state(bids=(1, None, 2)), id="play-bid-missing"),
+        pytest.param(play_state(trump=Suit.GREEN), id="play-wrong-trump"),
+        pytest.param(
+            play_state(hands=((1, 4), (2, 5), (0, 3)), current_trick=None),
+            id="play-no-current-trick",
+        ),
+    ],
+)
+def test_broken_states_are_rejected(state: GameState) -> None:
+    with pytest.raises(ValueError):  # noqa: PT011 - each case breaks a different invariant
+        validate_state(state)
