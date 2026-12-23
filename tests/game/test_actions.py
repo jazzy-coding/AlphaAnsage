@@ -7,10 +7,16 @@ The step API tests use hand-built states for 3 players in round 2, dealt from
 the unshuffled deck: seat 1 deals, seat 2 bids and leads first, the bidding
 order is (2, 0, 1), the hands are ((1, 4), (2, 5), (0, 3)) and R6 is turned
 up, so red is trump. wizard_deck() turns up a Wizard instead.
+
+The card-play tests use hand-built PLAY states for 3 players, with B9 turned
+up so blue is trump. The hand-checked round is round 4: seat 0 deals and
+seat 1 leads the first trick.
 """
 
 import dataclasses
+import itertools
 import random
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -37,8 +43,9 @@ from alphaansage.game.actions import (
 from alphaansage.game.bidding import bidding_order
 from alphaansage.game.cards import DECK, NUM_CARDS, Suit, is_wizard, parse_card
 from alphaansage.game.dealing import deal, trump_suit
-from alphaansage.game.rounds import MAX_PLAYERS, MIN_PLAYERS, first_player, num_rounds
+from alphaansage.game.rounds import MAX_PLAYERS, MIN_PLAYERS, dealer, first_player, num_rounds
 from alphaansage.game.state import GameState, Phase, Trick, start_round, validate_state
+from alphaansage.game.tricks import legal_plays, trick_winner
 
 ALL_ACTIONS: list[Action] = [
     *(PlayCard(card) for card in DECK),
@@ -275,6 +282,126 @@ def play_to_bidding_end(state: GameState, rng: random.Random) -> list[GameState]
     return states
 
 
+def play_round(state: GameState, rng: random.Random) -> list[GameState]:
+    """Take random legal actions until no action is legal: the round's last trick is played.
+
+    Returns every state passed through, the start and the end included.
+    """
+    states = [state]
+    while actions := legal_actions(states[-1]):
+        states.append(apply(states[-1], rng.choice(actions)))
+    return states
+
+
+def cards(text: str) -> tuple[int, ...]:
+    """Return the card IDs for space-separated card strings, such as "R7 W1"."""
+    return tuple(parse_card(word) for word in text.split())
+
+
+def plays(text: str) -> tuple[PlayCard, ...]:
+    """Return a PlayCard for each card in text, in ascending order of card ID."""
+    return tuple(PlayCard(card) for card in sorted(cards(text)))
+
+
+def play_state(
+    hands: Sequence[str], trick: str = "", turned_up: str = "B9", **changes: Any
+) -> GameState:
+    """Return a PLAY state for 3 players in the round's first trick, then apply changes.
+
+    Args:
+        hands: Each seat's hand, as space-separated card strings.
+        trick: The cards already played to the first trick, which the seat
+            left of the dealer led. They are not in the hands.
+        turned_up: The turned-up card, which sets trump.
+        **changes: Fields to replace afterwards.
+
+    The round is the largest hand size: a seat yet to play this trick holds
+    round_number cards. Every seat has bid, and the seat after the last card
+    played acts.
+    """
+    held = tuple(cards(hand) for hand in hands)
+    played = cards(trick)
+    up = parse_card(turned_up)
+    round_number = max(len(hand) for hand in held)
+    lead = first_player(3, round_number)
+    used = {up, *played, *(card for hand in held for card in hand)}
+    state = GameState(
+        seed=0,
+        num_players=3,
+        round_number=round_number,
+        dealer=dealer(3, round_number),
+        phase=Phase.PLAY,
+        hands=held,
+        undealt=tuple(card for card in DECK if card not in used),
+        turned_up=up,
+        trump=trump_suit(up),
+        bids=(1, 0, 1),
+        current_trick=Trick(leader=lead, cards=played),
+        trick_history=(),
+        tricks_won=(0, 0, 0),
+        scores=(30, -10, 0),
+        to_act=(lead + len(played)) % 3,
+    )
+    return dataclasses.replace(state, **changes)
+
+
+# The hand-checked round: 3 players, round 4, blue trump, seat 1 leads first.
+ROUND_HANDS = ("R5 B2 W1 G7", "R10 R3 J1 Y4", "G12 B11 R1 Y13")
+
+# Each card play in order: the seat to act, its legal cards, and the card played.
+ROUND_PLAYS = [
+    # Trick 1, led by seat 1: red is led, and R5 is the highest red.
+    (1, "J1 R3 R10 Y4", "R3"),
+    (2, "R1", "R1"),  # Must follow red.
+    (0, "R5 W1", "R5"),  # Must follow red, but a Wizard is always legal.
+    # Trick 2, led by seat 0: green is led, and G12 is the highest green.
+    (0, "W1 B2 G7", "G7"),
+    (1, "J1 R10 Y4", "Y4"),  # No green, so any card.
+    (2, "G12", "G12"),
+    # Trick 3, led by seat 2: yellow is led, but B2 is trump and wins.
+    (2, "B11 Y13", "Y13"),
+    (0, "W1 B2", "B2"),
+    (1, "J1 R10", "J1"),
+    # Trick 4, led by seat 0: the Wizard beats the trump played after it.
+    (0, "W1", "W1"),
+    (1, "R10", "R10"),
+    (2, "B11", "B11"),
+]
+
+ROUND_TRICKS = (
+    Trick(leader=1, cards=cards("R3 R1 R5")),
+    Trick(leader=0, cards=cards("G7 Y4 G12")),
+    Trick(leader=2, cards=cards("Y13 B2 J1")),
+    Trick(leader=0, cards=cards("W1 R10 B11")),
+)
+ROUND_WINNERS = (0, 2, 0, 0)
+
+UNCHANGED_BY_PLAY = (
+    "seed",
+    "num_players",
+    "round_number",
+    "dealer",
+    "phase",
+    "undealt",
+    "turned_up",
+    "trump",
+    "bids",
+    "scores",
+)
+
+
+def round_end() -> GameState:
+    """Return the hand-checked round after its last card: hands empty, winner of trick 4 to lead."""
+    return dataclasses.replace(
+        play_state(ROUND_HANDS),
+        hands=((), (), ()),
+        current_trick=Trick(leader=0, cards=()),
+        trick_history=ROUND_TRICKS,
+        tricks_won=(3, 0, 1),
+        to_act=0,
+    )
+
+
 # --------------------------------------------------------------- legal_actions
 def test_legal_actions_in_choose_trump_are_every_suit() -> None:
     assert legal_actions(choose_trump_state()) == tuple(ChooseTrump(suit) for suit in Suit)
@@ -424,8 +551,8 @@ def test_bidding_changes_nothing_but_bids_and_turn(start: GameState, rng: random
 @given(round_starts(), st.randoms(use_true_random=False))
 def test_apply_is_deterministic(start: GameState, rng: random.Random) -> None:
     state = start
-    while state.phase != Phase.PLAY:
-        action = rng.choice(legal_actions(state))
+    while actions := legal_actions(state):
+        action = rng.choice(actions)
         assert apply(state, action) == apply(state, action)
         state = apply(state, action)
 
@@ -437,6 +564,230 @@ def test_apply_does_not_change_state() -> None:
     trump_state = choose_trump_state()
     apply(trump_state, ChooseTrump(Suit.RED))
     assert trump_state == choose_trump_state()
+    play = play_state(ROUND_HANDS)
+    apply(play, PlayCard(parse_card("R3")))
+    assert play == play_state(ROUND_HANDS)
+
+
+# --------------------------------------------------------------- legal_actions: card play
+def test_card_play_fixtures_are_valid() -> None:
+    validate_state(play_state(ROUND_HANDS))
+    validate_state(play_state(("R5 B2 W1 G7", "R10 J1 Y4", "G12 B11 R1 Y13"), trick="R3"))
+    validate_state(round_end())
+
+
+def test_leader_may_play_any_card_listed_by_id() -> None:
+    # Seat 1 holds R10 R3 J1 Y4: the actions come in card-ID order, not hand order.
+    assert legal_actions(play_state(ROUND_HANDS)) == (
+        PlayCard(parse_card("J1")),
+        PlayCard(parse_card("R3")),
+        PlayCard(parse_card("R10")),
+        PlayCard(parse_card("Y4")),
+    )
+
+
+def test_follower_must_follow_the_led_suit() -> None:
+    state = play_state(("R5 B2 W1 G7", "R10 J1 Y4", "G12 B11 R1 Y13"), trick="R3")
+    assert legal_actions(state) == plays("R1")
+
+
+def test_wizards_and_jesters_may_be_played_instead_of_following() -> None:
+    state = play_state(("R5 B2 W1 G7", "R10 J1 Y4", "G12 B11 Y13"), trick="R3 R1")
+    assert legal_actions(state) == plays("R5 W1")
+
+
+def test_follower_without_the_led_suit_may_play_any_card() -> None:
+    # Seat 1 led G3, and seat 2 holds no green.
+    state = play_state(("R5 B2 W1 G7", "R10 J1 Y4", "B12 B11 R1 Y13"), trick="G3")
+    assert state.to_act == 2
+    assert legal_actions(state) == plays("B12 B11 R1 Y13")
+
+
+def test_every_copy_of_a_wizard_and_a_jester_is_listed() -> None:
+    # Round 5 with 3 players: seat 2 leads.
+    hands = ("R1 R2 R3 R4 R6", "B1 B3 B4 B5 B6", "W1 W2 J1 J2 R5")
+    state = play_state(hands, turned_up="G1")
+    assert state.to_act == 2
+    assert legal_actions(state) == plays("W1 W2 J1 J2 R5")
+
+
+def test_no_card_is_legal_after_the_last_trick() -> None:
+    assert legal_actions(round_end()) == ()
+
+
+def test_legal_card_plays_do_not_change_state() -> None:
+    state = play_state(ROUND_HANDS)
+    legal_actions(state)
+    assert state == play_state(ROUND_HANDS)
+
+
+# --------------------------------------------------------------- apply: card play
+def test_playing_a_card_moves_it_from_the_hand_to_the_trick() -> None:
+    before = play_state(ROUND_HANDS)
+    after = apply(before, PlayCard(parse_card("R3")))
+    assert after == dataclasses.replace(
+        before,
+        hands=(cards("R5 B2 W1 G7"), cards("R10 J1 Y4"), cards("G12 B11 R1 Y13")),
+        current_trick=Trick(leader=1, cards=cards("R3")),
+        to_act=2,
+    )
+    validate_state(after)
+
+
+def test_turn_passes_to_the_left_and_wraps_round_the_table() -> None:
+    before = play_state(("R5 B2 W1 G7", "R10 J1 Y4", "G12 B11 R1 Y13"), trick="R3")
+    after = apply(before, PlayCard(parse_card("R1")))
+    assert after == dataclasses.replace(
+        before,
+        hands=(cards("R5 B2 W1 G7"), cards("R10 J1 Y4"), cards("G12 B11 Y13")),
+        current_trick=Trick(leader=1, cards=cards("R3 R1")),
+        to_act=0,
+    )
+    validate_state(after)
+
+
+@pytest.mark.parametrize(
+    ("seat_1_hand", "trick", "card", "winner"),
+    [
+        pytest.param("R10 J1 Y4", "R3 R1", "R5", 0, id="last-seat-wins"),
+        pytest.param("R3 J1 Y4", "R10 R1", "R5", 1, id="leader-wins"),
+        pytest.param("R10 J1 Y4", "R3 B13", "R5", 2, id="trump-in-the-middle-wins"),
+        pytest.param("R10 J1 Y4", "R3 R1", "W1", 0, id="wizard-wins"),
+    ],
+)
+def test_last_card_of_a_trick_credits_the_winner_who_leads_next(
+    seat_1_hand: str, trick: str, card: str, winner: int
+) -> None:
+    # Seat 1 led, so seat 0 plays the trick's last card.
+    seat_0_hand = "R5 B2 W1 G7"
+    before = play_state((seat_0_hand, seat_1_hand, "G12 B11 Y13"), trick=trick)
+    assert before.to_act == 0
+    after = apply(before, PlayCard(parse_card(card)))
+    won = [0, 0, 0]
+    won[winner] = 1
+    assert after == dataclasses.replace(
+        before,
+        hands=(
+            tuple(c for c in cards(seat_0_hand) if c != parse_card(card)),
+            cards(seat_1_hand),
+            cards("G12 B11 Y13"),
+        ),
+        current_trick=Trick(leader=winner, cards=()),
+        trick_history=(Trick(leader=1, cards=cards(f"{trick} {card}")),),
+        tricks_won=tuple(won),
+        to_act=winner,
+    )
+    validate_state(after)
+
+
+# --------------------------------------------------------------- apply: a hand-checked round
+def test_hand_checked_round_card_by_card() -> None:
+    state = play_state(ROUND_HANDS)
+    for seat, legal, card in ROUND_PLAYS:
+        assert state.to_act == seat, card
+        assert legal_actions(state) == plays(legal), card
+        state = apply(state, PlayCard(parse_card(card)))
+        validate_state(state)
+
+
+def test_hand_checked_round_after_each_trick() -> None:
+    state = play_state(ROUND_HANDS)
+    won = [0, 0, 0]
+    for number, winner in enumerate(ROUND_WINNERS):
+        for _, _, card in ROUND_PLAYS[3 * number : 3 * number + 3]:
+            state = apply(state, PlayCard(parse_card(card)))
+        won[winner] += 1
+        assert state.trick_history == ROUND_TRICKS[: number + 1]
+        assert state.tricks_won == tuple(won)
+        assert state.current_trick == Trick(leader=winner, cards=())
+        assert state.to_act == winner
+
+
+def test_hand_checked_round_ends_with_every_trick_credited() -> None:
+    state = play_state(ROUND_HANDS)
+    for _, _, card in ROUND_PLAYS:
+        state = apply(state, PlayCard(parse_card(card)))
+    assert state == round_end()
+    assert legal_actions(state) == ()
+
+
+# --------------------------------------------------------------- apply: random rounds
+@given(round_starts(), st.randoms(use_true_random=False))
+def test_random_rounds_pass_through_valid_states(start: GameState, rng: random.Random) -> None:
+    for state in play_round(start, rng):
+        validate_state(state)
+
+
+@given(round_starts(), st.randoms(use_true_random=False))
+def test_legal_card_plays_are_the_legal_plays_in_id_order(
+    start: GameState, rng: random.Random
+) -> None:
+    for state in play_round(start, rng)[:-1]:
+        if state.phase != Phase.PLAY:
+            continue
+        assert state.to_act is not None
+        assert state.current_trick is not None
+        hand = state.hands[state.to_act]
+        expected = sorted(legal_plays(hand, state.current_trick.cards))
+        assert legal_actions(state) == tuple(PlayCard(card) for card in expected)
+
+
+@given(round_starts(), st.randoms(use_true_random=False))
+def test_seats_play_in_turn_from_their_own_hands(start: GameState, rng: random.Random) -> None:
+    states = play_round(start, rng)
+    n = start.num_players
+    for before, after in itertools.pairwise(states):
+        if before.phase != Phase.PLAY:
+            continue
+        assert before.to_act is not None
+        assert before.current_trick is not None
+        trick = before.current_trick
+        seat = before.to_act
+        assert seat == (trick.leader + len(trick.cards)) % n
+        played = set(before.hands[seat]) - set(after.hands[seat])
+        assert len(played) == 1
+        assert len(after.hands[seat]) == len(before.hands[seat]) - 1
+        for other in range(n):
+            if other != seat:
+                assert after.hands[other] == before.hands[other]
+
+
+@given(round_starts(), st.randoms(use_true_random=False))
+def test_a_round_plays_one_trick_per_card_in_hand(start: GameState, rng: random.Random) -> None:
+    states = play_round(start, rng)
+    end = states[-1]
+    r = start.round_number
+    card_plays = sum(s.phase == Phase.PLAY for s in states[:-1])
+    assert card_plays == start.num_players * r
+    assert end.phase == Phase.PLAY
+    assert all(hand == () for hand in end.hands)
+    assert len(end.trick_history) == r
+    assert sum(end.tricks_won) == r
+    assert all(len(trick.cards) == start.num_players for trick in end.trick_history)
+    dealt = sorted(card for hand in start.hands for card in hand)
+    assert sorted(card for trick in end.trick_history for card in trick.cards) == dealt
+
+
+@given(round_starts(), st.randoms(use_true_random=False))
+def test_each_trick_winner_leads_the_next_trick(start: GameState, rng: random.Random) -> None:
+    end = play_round(start, rng)[-1]
+    leaders = [trick.leader for trick in end.trick_history]
+    assert end.current_trick is not None
+    winners = [trick_winner(t.cards, t.leader, end.trump) for t in end.trick_history]
+    assert leaders[0] == first_player(start.num_players, start.round_number)
+    assert [*leaders[1:], end.current_trick.leader] == winners
+    assert end.to_act == winners[-1]
+    assert list(end.tricks_won) == [winners.count(seat) for seat in range(start.num_players)]
+
+
+@given(round_starts(), st.randoms(use_true_random=False))
+def test_card_play_changes_nothing_but_hands_tricks_and_turn(
+    start: GameState, rng: random.Random
+) -> None:
+    states = play_round(start, rng)
+    play_start = next(s for s in states if s.phase == Phase.PLAY)
+    for name in UNCHANGED_BY_PLAY:
+        assert getattr(states[-1], name) == getattr(play_start, name), name
 
 
 # --------------------------------------------------------------- apply: illegal actions
@@ -454,6 +805,19 @@ def test_apply_does_not_change_state() -> None:
         pytest.param(finished_state(), PlaceBid(0), id="bid-when-finished"),
         pytest.param(finished_state(), ChooseTrump(Suit.RED), id="trump-when-finished"),
         pytest.param(finished_state(), PlayCard(0), id="card-when-finished"),
+        pytest.param(play_state(ROUND_HANDS), PlaceBid(1), id="bid-during-play"),
+        pytest.param(play_state(ROUND_HANDS), ChooseTrump(Suit.RED), id="trump-during-play"),
+        pytest.param(
+            play_state(ROUND_HANDS), PlayCard(parse_card("R5")), id="card-from-another-hand"
+        ),
+        pytest.param(play_state(ROUND_HANDS), PlayCard(parse_card("B9")), id="turned-up-card"),
+        pytest.param(play_state(ROUND_HANDS), PlayCard(parse_card("G1")), id="undealt-card"),
+        pytest.param(
+            play_state(("R5 B2 W1 G7", "R10 J1 Y4", "G12 B11 R1 Y13"), trick="R3"),
+            PlayCard(parse_card("B11")),
+            id="not-following-suit",
+        ),
+        pytest.param(round_end(), PlayCard(parse_card("G1")), id="card-after-last-trick"),
     ],
 )
 def test_illegal_actions_are_rejected(state: GameState, action: Action) -> None:
@@ -466,6 +830,7 @@ def test_illegal_actions_are_rejected(state: GameState, action: Action) -> None:
     [
         pytest.param(choose_trump_state(), PlaceBid(0), "CHOOSE_TRUMP", id="trump-choice"),
         pytest.param(bid_state(), ChooseTrump(Suit.RED), "BID", id="bidding"),
+        pytest.param(play_state(ROUND_HANDS), PlaceBid(1), "PLAY", id="play"),
         pytest.param(finished_state(), PlaceBid(0), "FINISHED", id="finished"),
     ],
 )
