@@ -11,10 +11,11 @@ actions. The same seed and player count always give the same game, and the
 global random state is never used or changed.
 """
 
+import random
 from dataclasses import dataclass
 
-from alphaansage.game.actions import Action
-from alphaansage.game.state import GameState
+from alphaansage.game.actions import Action, apply, is_terminal, legal_actions
+from alphaansage.game.state import GameState, new_game
 
 
 @dataclass(frozen=True)
@@ -60,4 +61,14 @@ def random_playout(num_players: int, seed: int, *, record_actions: bool = False)
         ValueError: If the player count is outside MIN_PLAYERS to
             MAX_PLAYERS.
     """
-    raise NotImplementedError
+    rng = random.Random(seed)
+    state = new_game(num_players, seed)
+    actions: list[Action] | None = [] if record_actions else None
+
+    while not is_terminal(state):
+        action = rng.choice(legal_actions(state))
+        if actions is not None:
+            actions.append(action)
+        state = apply(state, action)
+
+    return Playout(final_state=state, actions=None if actions is None else tuple(actions))
