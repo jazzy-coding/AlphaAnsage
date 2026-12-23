@@ -11,6 +11,7 @@ DECK: tuple[int, ...] = tuple(range(NUM_CARDS))
 
 class Suit(Enum):
     """Enum for the suit colours."""
+
     RED = 0
     BLUE = 1
     GREEN = 2
