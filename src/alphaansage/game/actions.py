@@ -18,12 +18,30 @@ the action mask rules out the bids that are too high.
 The 4 Wizards and the 4 Jesters each keep their own action ID, though which
 copy is played makes no difference. The action mask, not this encoding,
 removes the duplicates by allowing only the lowest-ID copy in the hand.
+
+This module also holds the step API: legal_actions gives the actions the seat
+to act may take, and apply returns the state after one is taken. apply never
+changes the state it is given, and every state it returns passes
+validate_state. The rules themselves live in bidding, dealing and tricks;
+these functions only apply them to a GameState. A round starts like this:
+
+    ============  ==============================================
+    Phase         Transition
+    ============  ==============================================
+    CHOOSE_TRUMP  the dealer's ChooseTrump sets trump; go to BID
+    BID           each PlaceBid records the seat's bid; after the
+                  last one, go to PLAY with an empty first trick
+                  led by the seat left of the dealer
+    ============  ==============================================
+
+Card play (the PLAY phase) is not handled yet.
 """
 
 from dataclasses import dataclass
 
 from alphaansage.game.cards import NUM_CARDS, Suit
 from alphaansage.game.rounds import MIN_PLAYERS
+from alphaansage.game.state import GameState
 
 MAX_BID: int = NUM_CARDS // MIN_PLAYERS
 NUM_BIDS: int = MAX_BID + 1
@@ -112,3 +130,52 @@ def decode_action(action_id: int) -> Action:
     if action_id < TRUMP_OFFSET:
         return PlaceBid(action_id - BID_OFFSET)
     return ChooseTrump(Suit(action_id - TRUMP_OFFSET))
+
+
+def legal_actions(state: GameState) -> tuple[Action, ...]:
+    """Return the actions the seat to act may take.
+
+    - CHOOSE_TRUMP: a ChooseTrump for every suit.
+    - BID: a PlaceBid for every bid from 0 to the round number.
+    - FINISHED: no actions.
+
+    Args:
+        state: The current state. It is not changed.
+
+    Returns:
+        The legal actions, in ascending order of action ID.
+
+    Raises:
+        NotImplementedError: In the PLAY phase, which is not handled yet.
+    """
+    raise NotImplementedError
+
+
+def apply(state: GameState, action: Action) -> GameState:
+    """Return the state after the seat to act takes an action.
+
+    - ChooseTrump in CHOOSE_TRUMP: trump becomes the chosen suit, and the
+      round moves to BID with the seat left of the dealer to act.
+    - PlaceBid in BID: the bid is recorded for the seat to act, and the next
+      seat in bidding order acts. Once every seat has bid, the round moves to
+      PLAY: current_trick is an empty trick led by the seat left of the
+      dealer, and that seat acts.
+
+    Nothing else changes: the hands, the turned-up card, the tricks and the
+    scores are carried over.
+
+    Args:
+        state: The current state. It is not changed.
+        action: The action to take. It must be in legal_actions(state).
+
+    Returns:
+        The new state.
+
+    Raises:
+        ValueError: If the action is not legal in the state, for example a
+            bid during trump choice, a bid above the round number or any
+            action once the game is finished. The message names the action
+            and the phase.
+        NotImplementedError: In the PLAY phase, which is not handled yet.
+    """
+    raise NotImplementedError

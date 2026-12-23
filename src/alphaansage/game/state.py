@@ -24,6 +24,7 @@ A round moves through the phases in order:
 """
 
 import random
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 
@@ -200,6 +201,38 @@ def new_game(num_players: int, seed: int) -> GameState:
         scores=(0,) * num_players,
         to_act=to_act,
     )
+
+
+def start_round(num_players: int, seed: int, round_number: int, scores: Sequence[int]) -> GameState:
+    """Return the state at the start of a round, with the round just dealt.
+
+    The deck is shuffled from the game seed and the round number only, the
+    same way new_game deals round 1, so start_round(n, seed, 1, (0,) * n)
+    equals new_game(n, seed).
+
+    If the turned-up card is a Wizard the round starts in the CHOOSE_TRUMP
+    phase with the dealer to act. Otherwise trump is set from the turned-up
+    card (None for a Jester, or in the final round when nothing is turned
+    up) and the round starts in the BID phase with the seat left of the
+    dealer to act. Every bid is None, no tricks have been played and the
+    scores are carried over unchanged.
+
+    Args:
+        num_players: The number of players, from MIN_PLAYERS to MAX_PLAYERS.
+        seed: The game seed. Any int is allowed.
+        round_number: The round, from 1 to num_rounds(num_players).
+        scores: Each seat's total score from the earlier rounds, indexed by
+            seat. It is not changed.
+
+    Returns:
+        The state at the start of the round.
+
+    Raises:
+        ValueError: If the player count is outside MIN_PLAYERS to
+            MAX_PLAYERS, the round is outside 1 to num_rounds(num_players),
+            or scores does not have one entry per seat.
+    """
+    raise NotImplementedError
 
 
 def _round_deck(seed: int, round_number: int) -> list[int]:

@@ -15,7 +15,7 @@ from hypothesis import strategies as st
 
 from alphaansage.game.cards import DECK, NUM_CARDS, Suit, is_wizard, parse_card
 from alphaansage.game.dealing import deal, trump_suit
-from alphaansage.game.rounds import MAX_PLAYERS, MIN_PLAYERS, num_rounds
+from alphaansage.game.rounds import MAX_PLAYERS, MIN_PLAYERS, dealer, first_player, num_rounds
 from alphaansage.game.state import (
     GameState,
     InformationState,
@@ -23,6 +23,7 @@ from alphaansage.game.state import (
     Trick,
     information_state,
     new_game,
+    start_round,
     validate_state,
 )
 
@@ -460,3 +461,122 @@ def test_information_state_uses_tuples(players: int, seed: int) -> None:
     info = information_state(new_game(players, seed), 0)
     for field in (info.hand, info.bids, info.trick_history, info.tricks_won, info.scores):
         assert isinstance(field, tuple)
+
+
+@st.composite
+def round_starts(draw: st.DrawFn) -> GameState:
+    """Draw the start of any round of any game, with arbitrary earlier scores."""
+    players = draw(valid_players)
+    round_number = draw(st.integers(1, num_rounds(players)))
+    scores = draw(st.lists(st.integers(-500, 500), min_size=players, max_size=players))
+    return start_round(players, draw(seeds), round_number, tuple(scores))
+
+
+# --------------------------------------------------------------- start_round
+@given(valid_players, seeds)
+def test_start_round_one_matches_new_game(players: int, seed: int) -> None:
+    assert start_round(players, seed, 1, (0,) * players) == new_game(players, seed)
+
+
+@given(round_starts())
+def test_start_round_is_valid(state: GameState) -> None:
+    validate_state(state)
+
+
+@pytest.mark.parametrize("players", PLAYER_COUNTS)
+def test_start_round_is_valid_in_every_round(players: int) -> None:
+    for round_number in range(1, num_rounds(players) + 1):
+        for seed in range(5):
+            validate_state(start_round(players, seed, round_number, (0,) * players))
+
+
+@given(round_starts())
+def test_start_round_deals_a_fresh_round(state: GameState) -> None:
+    n, r = state.num_players, state.round_number
+    assert state.dealer == dealer(n, r)
+    assert all(len(hand) == r for hand in state.hands)
+    assert state.bids == (None,) * n
+    assert state.current_trick is None
+    assert state.trick_history == ()
+    assert state.tricks_won == (0,) * n
+
+
+@given(valid_players, seeds, st.data())
+def test_start_round_carries_the_scores(players: int, seed: int, data: st.DataObject) -> None:
+    scores = tuple(data.draw(st.lists(st.integers(-500, 500), min_size=players, max_size=players)))
+    round_number = data.draw(st.integers(1, num_rounds(players)))
+    assert start_round(players, seed, round_number, scores).scores == scores
+
+
+@given(round_starts())
+def test_start_round_phase_follows_the_turned_up_card(state: GameState) -> None:
+    n, r = state.num_players, state.round_number
+    if state.turned_up is not None and is_wizard(state.turned_up):
+        assert state.phase == Phase.CHOOSE_TRUMP
+        assert state.trump is None
+        assert state.to_act == dealer(n, r)
+    else:
+        assert state.phase == Phase.BID
+        assert state.trump == trump_suit(state.turned_up)
+        assert state.to_act == first_player(n, r)
+
+
+@pytest.mark.parametrize("players", PLAYER_COUNTS)
+def test_final_round_turns_up_nothing_and_has_no_trump(players: int) -> None:
+    for seed in range(10):
+        state = start_round(players, seed, num_rounds(players), (0,) * players)
+        assert state.turned_up is None
+        assert state.undealt == ()
+        assert state.trump is None
+        assert state.phase == Phase.BID
+
+
+@pytest.mark.parametrize("players", PLAYER_COUNTS)
+def test_rounds_can_start_in_either_phase(players: int) -> None:
+    round_number = 2
+    zeros = (0,) * players
+    phases = {start_round(players, seed, round_number, zeros).phase for seed in range(2000)}
+    assert phases == {Phase.CHOOSE_TRUMP, Phase.BID}
+
+
+@given(valid_players, seeds, st.data())
+def test_deal_depends_only_on_seed_and_round(players: int, seed: int, data: st.DataObject) -> None:
+    round_number = data.draw(st.integers(1, num_rounds(players)))
+    first = start_round(players, seed, round_number, (0,) * players)
+    second = start_round(players, seed, round_number, (100,) * players)
+    assert first.hands == second.hands
+    assert first.undealt == second.undealt
+    assert first.turned_up == second.turned_up
+
+
+@pytest.mark.parametrize("players", PLAYER_COUNTS)
+def test_rounds_of_one_game_are_dealt_differently(players: int) -> None:
+    zeros = (0,) * players
+    deals = {start_round(players, 7, r, zeros).undealt for r in range(1, num_rounds(players))}
+    assert len(deals) == num_rounds(players) - 1
+
+
+def test_start_round_ignores_the_global_random_state() -> None:
+    random.seed(1)
+    first = start_round(4, 123, 5, (0,) * 4)
+    random.seed(2)
+    second = start_round(4, 123, 5, (0,) * 4)
+    assert first == second
+
+
+@pytest.mark.parametrize("players", [-1, 0, 2, 7])
+def test_start_round_rejects_bad_player_count(players: int) -> None:
+    with pytest.raises(ValueError, match="player"):
+        start_round(players, 0, 1, (0,) * max(players, 0))
+
+
+@pytest.mark.parametrize("round_number", [-1, 0, num_rounds(4) + 1])
+def test_start_round_rejects_bad_round(round_number: int) -> None:
+    with pytest.raises(ValueError, match="round"):
+        start_round(4, 0, round_number, (0,) * 4)
+
+
+@pytest.mark.parametrize("scores", [(), (0, 0, 0), (0, 0, 0, 0, 0)])
+def test_start_round_rejects_scores_not_one_per_seat(scores: tuple[int, ...]) -> None:
+    with pytest.raises(ValueError, match="scores"):
+        start_round(4, 0, 1, scores)
