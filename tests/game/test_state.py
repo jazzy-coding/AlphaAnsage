@@ -16,7 +16,15 @@ from hypothesis import strategies as st
 from alphaansage.game.cards import DECK, NUM_CARDS, Suit, is_wizard, parse_card
 from alphaansage.game.dealing import deal, trump_suit
 from alphaansage.game.rounds import MAX_PLAYERS, MIN_PLAYERS, num_rounds
-from alphaansage.game.state import GameState, Phase, Trick, new_game, validate_state
+from alphaansage.game.state import (
+    GameState,
+    InformationState,
+    Phase,
+    Trick,
+    information_state,
+    new_game,
+    validate_state,
+)
 
 PLAYER_COUNTS = list(range(MIN_PLAYERS, MAX_PLAYERS + 1))
 BAD_PLAYER_COUNTS = [-1, 0, 1, 2, 7, 10]
@@ -336,3 +344,119 @@ def test_any_chosen_suit_is_valid_after_a_wizard(suit: Suit) -> None:
 def test_broken_states_are_rejected(state: GameState) -> None:
     with pytest.raises(ValueError):  # noqa: PT011 - each case breaks a different invariant
         validate_state(state)
+
+
+# --------------------------------------------------------------- information_state
+PUBLIC_FIELDS = (
+    "num_players",
+    "round_number",
+    "dealer",
+    "phase",
+    "turned_up",
+    "trump",
+    "bids",
+    "current_trick",
+    "trick_history",
+    "tricks_won",
+    "scores",
+    "to_act",
+)
+
+
+def shuffle_hidden(state: GameState, seat: int, rng: random.Random) -> GameState:
+    """Return the state with the cards hidden from seat dealt out afresh.
+
+    The other seats' hands and the undealt cards are pooled, shuffled and
+    dealt back so every hand keeps its size. The seed is changed too, since
+    it is hidden as well. Everything seat can see stays the same.
+    """
+    others = [s for s in range(state.num_players) if s != seat]
+    pool = [card for s in others for card in state.hands[s]]
+    pool.extend(state.undealt)
+    rng.shuffle(pool)
+    hands = list(state.hands)
+    for s in others:
+        size = len(hands[s])
+        hands[s], pool = tuple(pool[:size]), pool[size:]
+    return dataclasses.replace(state, seed=state.seed + 1, hands=tuple(hands), undealt=tuple(pool))
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        pytest.param(dealt_state(), id="bid"),
+        pytest.param(choose_trump_state(), id="choose-trump"),
+        pytest.param(play_state(), id="play"),
+        pytest.param(finished_state(), id="finished"),
+    ],
+)
+def test_information_state_copies_public_fields(state: GameState) -> None:
+    for seat in range(state.num_players):
+        info = information_state(state, seat)
+        assert info.seat == seat
+        assert info.hand == state.hands[seat]
+        for name in PUBLIC_FIELDS:
+            assert getattr(info, name) == getattr(state, name), name
+
+
+def test_information_state_has_no_hidden_fields() -> None:
+    names = {field.name for field in dataclasses.fields(InformationState)}
+    assert names == {"seat", "hand", *PUBLIC_FIELDS}
+
+
+@given(valid_players, seeds, st.randoms(use_true_random=False))
+def test_hidden_cards_do_not_change_information_state(
+    players: int, seed: int, rng: random.Random
+) -> None:
+    state = new_game(players, seed)
+    for seat in range(players):
+        other = shuffle_hidden(state, seat, rng)
+        validate_state(other)
+        assert information_state(other, seat) == information_state(state, seat)
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_hidden_cards_do_not_change_information_state_in_play(seed: int) -> None:
+    state = play_state()
+    for seat in range(state.num_players):
+        other = shuffle_hidden(state, seat, random.Random(seed))
+        validate_state(other)
+        assert information_state(other, seat) == information_state(state, seat)
+
+
+def test_own_hand_changes_information_state() -> None:
+    state = dealt_state()
+    swapped = dealt_state(hands=((2, 5), (1, 4), (0, 3)))
+    assert information_state(swapped, 0) != information_state(state, 0)
+
+
+def test_seats_get_different_information_states() -> None:
+    state = play_state()
+    views = {information_state(state, seat) for seat in range(state.num_players)}
+    assert len(views) == state.num_players
+
+
+@pytest.mark.parametrize("seat", [-1, 3, 4])
+def test_information_state_rejects_bad_seat(seat: int) -> None:
+    with pytest.raises(ValueError, match="seat"):
+        information_state(dealt_state(), seat)
+
+
+def test_information_state_does_not_change_state() -> None:
+    state = play_state()
+    information_state(state, 0)
+    assert state == play_state()
+
+
+def test_information_state_is_frozen_and_hashable() -> None:
+    info = information_state(play_state(), 0)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        info.seat = 1  # type: ignore[misc]
+    assert hash(info) == hash(information_state(play_state(), 0))
+
+
+@given(valid_players, seeds)
+def test_information_state_uses_tuples(players: int, seed: int) -> None:
+    info = information_state(new_game(players, seed), 0)
+    for field in (info.hand, info.bids, info.trick_history, info.tricks_won, info.scores):
+        assert isinstance(field, tuple)

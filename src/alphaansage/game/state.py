@@ -99,6 +99,51 @@ class GameState:
     to_act: int | None
 
 
+@dataclass(frozen=True)
+class InformationState:
+    """What one player can see of a game: everything except hidden cards.
+
+    Other seats' hands and the undealt cards are left out, and so is the game
+    seed, because every deal is derived from it. Two game states that differ
+    only in those give the same information state for a seat, so an agent
+    that acts on it cannot cheat.
+
+    Attributes:
+        seat: The seat whose view this is.
+        num_players: The number of players.
+        round_number: The current round.
+        dealer: The seat that deals the current round.
+        phase: The current phase.
+        hand: The cards this seat holds.
+        turned_up: The card turned up this round, or None in the final round.
+        trump: The trump suit, or None if there is no trump or the dealer has
+            yet to choose it.
+        bids: Each seat's bid this round, indexed by seat, or None for a seat
+            that has not bid yet.
+        current_trick: The trick being played, or None outside the PLAY phase.
+        trick_history: The tricks completed this round, oldest first.
+        tricks_won: The tricks each seat has won this round, indexed by seat.
+        scores: Each seat's total score from the rounds scored so far,
+            indexed by seat.
+        to_act: The seat that acts next, or None once the game is FINISHED.
+    """
+
+    seat: int
+    num_players: int
+    round_number: int
+    dealer: int
+    phase: Phase
+    hand: tuple[int, ...]
+    turned_up: int | None
+    trump: Suit | None
+    bids: tuple[Bid | None, ...]
+    current_trick: Trick | None
+    trick_history: tuple[Trick, ...]
+    tricks_won: tuple[int, ...]
+    scores: tuple[int, ...]
+    to_act: int | None
+
+
 def new_game(num_players: int, seed: int) -> GameState:
     """Return the state at the start of a new game, with round 1 dealt.
 
@@ -287,3 +332,40 @@ def validate_state(state: GameState) -> None:
             raise ValueError("Every seat must bid before play starts.")
         if state.current_trick is None:
             raise ValueError("A trick must be in progress during play.")
+
+
+def information_state(state: GameState, seat: int) -> InformationState:
+    """Return what one seat can see of a game.
+
+    The seat's own hand is copied from state.hands[seat]. Every public field
+    is copied unchanged; the other hands, the undealt cards and the seed are
+    dropped.
+
+    Args:
+        state: The full state. It is not changed.
+        seat: The seat to view the game from, from 0 to num_players - 1.
+
+    Returns:
+        The seat's information state.
+
+    Raises:
+        ValueError: If seat is not a seat in the game.
+    """
+    if not 0 <= seat < state.num_players:
+        raise ValueError(f"Invalid seat for {state.num_players} players: {seat}")
+    return InformationState(
+        seat=seat,
+        num_players=state.num_players,
+        round_number=state.round_number,
+        dealer=state.dealer,
+        phase=state.phase,
+        hand=state.hands[seat],
+        turned_up=state.turned_up,
+        trump=state.trump,
+        bids=state.bids,
+        current_trick=state.current_trick,
+        trick_history=state.trick_history,
+        tricks_won=state.tricks_won,
+        scores=state.scores,
+        to_act=state.to_act,
+    )
