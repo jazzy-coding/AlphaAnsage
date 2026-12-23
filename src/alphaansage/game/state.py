@@ -351,4 +351,21 @@ def information_state(state: GameState, seat: int) -> InformationState:
     Raises:
         ValueError: If seat is not a seat in the game.
     """
-    raise NotImplementedError
+    if not 0 <= seat < state.num_players:
+        raise ValueError(f"Invalid seat for {state.num_players} players: {seat}")
+    return InformationState(
+        seat=seat,
+        num_players=state.num_players,
+        round_number=state.round_number,
+        dealer=state.dealer,
+        phase=state.phase,
+        hand=state.hands[seat],
+        turned_up=state.turned_up,
+        trump=state.trump,
+        bids=state.bids,
+        current_trick=state.current_trick,
+        trick_history=state.trick_history,
+        tricks_won=state.tricks_won,
+        scores=state.scores,
+        to_act=state.to_act,
+    )
