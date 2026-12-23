@@ -18,12 +18,32 @@ the action mask rules out the bids that are too high.
 The 4 Wizards and the 4 Jesters each keep their own action ID, though which
 copy is played makes no difference. The action mask, not this encoding,
 removes the duplicates by allowing only the lowest-ID copy in the hand.
+
+This module also holds the step API: legal_actions gives the actions the seat
+to act may take, and apply returns the state after one is taken. apply never
+changes the state it is given, and every state it returns passes
+validate_state. The rules themselves live in bidding, dealing and tricks;
+these functions only apply them to a GameState. A round starts like this:
+
+    ============  ==============================================
+    Phase         Transition
+    ============  ==============================================
+    CHOOSE_TRUMP  the dealer's ChooseTrump sets trump; go to BID
+    BID           each PlaceBid records the seat's bid; after the
+                  last one, go to PLAY with an empty first trick
+                  led by the seat left of the dealer
+    ============  ==============================================
+
+Card play (the PLAY phase) is not handled yet.
 """
 
+import dataclasses
 from dataclasses import dataclass
 
+from alphaansage.game.bidding import bidding_order, legal_bids, next_bidder
 from alphaansage.game.cards import NUM_CARDS, Suit
-from alphaansage.game.rounds import MIN_PLAYERS
+from alphaansage.game.rounds import MIN_PLAYERS, first_player
+from alphaansage.game.state import GameState, Phase, Trick
 
 MAX_BID: int = NUM_CARDS // MIN_PLAYERS
 NUM_BIDS: int = MAX_BID + 1
@@ -112,3 +132,88 @@ def decode_action(action_id: int) -> Action:
     if action_id < TRUMP_OFFSET:
         return PlaceBid(action_id - BID_OFFSET)
     return ChooseTrump(Suit(action_id - TRUMP_OFFSET))
+
+
+def legal_actions(state: GameState) -> tuple[Action, ...]:
+    """Return the actions the seat to act may take.
+
+    - CHOOSE_TRUMP: a ChooseTrump for every suit.
+    - BID: a PlaceBid for every bid from 0 to the round number.
+    - FINISHED: no actions.
+
+    Args:
+        state: The current state. It is not changed.
+
+    Returns:
+        The legal actions, in ascending order of action ID.
+
+    Raises:
+        NotImplementedError: In the PLAY phase, which is not handled yet.
+    """
+    match state.phase:
+        case Phase.CHOOSE_TRUMP:
+            return tuple(ChooseTrump(suit) for suit in Suit)
+        case Phase.BID:
+            return tuple(PlaceBid(bid) for bid in legal_bids(state.num_players, state.round_number))
+        case Phase.PLAY:
+            raise NotImplementedError("Card play is not handled yet.")
+        case Phase.FINISHED:
+            return ()
+
+
+def apply(state: GameState, action: Action) -> GameState:
+    """Return the state after the seat to act takes an action.
+
+    - ChooseTrump in CHOOSE_TRUMP: trump becomes the chosen suit, and the
+      round moves to BID with the seat left of the dealer to act.
+    - PlaceBid in BID: the bid is recorded for the seat to act, and the next
+      seat in bidding order acts. Once every seat has bid, the round moves to
+      PLAY: current_trick is an empty trick led by the seat left of the
+      dealer, and that seat acts.
+
+    Nothing else changes: the hands, the turned-up card, the tricks and the
+    scores are carried over.
+
+    Args:
+        state: The current state. It is not changed.
+        action: The action to take. It must be in legal_actions(state).
+
+    Returns:
+        The new state.
+
+    Raises:
+        ValueError: If the action is not legal in the state, for example a
+            bid during trump choice, a bid above the round number or any
+            action once the game is finished. The message names the action
+            and the phase.
+        NotImplementedError: In the PLAY phase, which is not handled yet.
+    """
+    if action not in legal_actions(state):
+        raise ValueError(f"{action!r} is not legal in the {state.phase.name} phase.")
+
+    n, r = state.num_players, state.round_number
+    match action:
+        case ChooseTrump(suit):
+            return dataclasses.replace(
+                state, phase=Phase.BID, trump=suit, to_act=first_player(n, r)
+            )
+        case PlaceBid(tricks):
+            assert state.to_act is not None  # Someone always acts in the BID phase.
+            bids = list(state.bids)
+            bids[state.to_act] = tricks
+            made = [bid for seat in bidding_order(n, r) if (bid := bids[seat]) is not None]
+            bidder = next_bidder(n, r, made)
+            if bidder is not None:
+                return dataclasses.replace(state, bids=tuple(bids), to_act=bidder)
+            lead = first_player(n, r)
+            return dataclasses.replace(
+                state,
+                phase=Phase.PLAY,
+                bids=tuple(bids),
+                current_trick=Trick(leader=lead, cards=()),
+                to_act=lead,
+            )
+        case PlayCard():
+            # Unreachable: legal_actions raises in PLAY, the only phase where
+            # a card is legal.
+            raise NotImplementedError("Card play is not handled yet.")

@@ -24,6 +24,7 @@ A round moves through the phases in order:
 """
 
 import random
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 
@@ -167,15 +168,51 @@ def new_game(num_players: int, seed: int) -> GameState:
         ValueError: If the player count is outside MIN_PLAYERS to
             MAX_PLAYERS.
     """
-    num_rounds(num_players)  # Raises for a bad player count - logic is weird here.
-    round_number = 1
+    return start_round(num_players, seed, 1, (0,) * num_players)
+
+
+def start_round(num_players: int, seed: int, round_number: int, scores: Sequence[int]) -> GameState:
+    """Return the state at the start of a round, with the round just dealt.
+
+    The deck is shuffled from the game seed and the round number only, the
+    same way new_game deals round 1, so start_round(n, seed, 1, (0,) * n)
+    equals new_game(n, seed).
+
+    If the turned-up card is a Wizard the round starts in the CHOOSE_TRUMP
+    phase with the dealer to act. Otherwise trump is set from the turned-up
+    card (None for a Jester, or in the final round when nothing is turned
+    up) and the round starts in the BID phase with the seat left of the
+    dealer to act. Every bid is None, no tricks have been played and the
+    scores are carried over unchanged.
+
+    Args:
+        num_players: The number of players, from MIN_PLAYERS to MAX_PLAYERS.
+        seed: The game seed. Any int is allowed.
+        round_number: The round, from 1 to num_rounds(num_players).
+        scores: Each seat's total score from the earlier rounds, indexed by
+            seat. It is not changed.
+
+    Returns:
+        The state at the start of the round.
+
+    Raises:
+        ValueError: If the player count is outside MIN_PLAYERS to
+            MAX_PLAYERS, the round is outside 1 to num_rounds(num_players),
+            or scores does not have one entry per seat.
+    """
+    # Check in argument order, so the first bad argument is the one reported.
+    if not 1 <= round_number <= num_rounds(num_players):  # num_rounds checks the players.
+        raise ValueError(f"Invalid round for {num_players} players: {round_number}")
+    if len(scores) != num_players:
+        raise ValueError(f"scores has {len(scores)} entries, not one per seat ({num_players}).")
+
     deck = _round_deck(seed, round_number)
     dealt = deal(deck, num_players, round_number)
     turned_up = dealt.turned_up
-    first_round_dealer = dealer(num_players, round_number)
+    round_dealer = dealer(num_players, round_number)
 
     if dealer_chooses_trump(turned_up):
-        phase, trump, to_act = Phase.CHOOSE_TRUMP, None, first_round_dealer
+        phase, trump, to_act = Phase.CHOOSE_TRUMP, None, round_dealer
     else:
         phase = Phase.BID
         trump = trump_suit(turned_up)
@@ -183,11 +220,12 @@ def new_game(num_players: int, seed: int) -> GameState:
 
     # deal uses num_players * round_number cards, then turns up the next one.
     used = num_players * round_number + (0 if turned_up is None else 1)
+
     return GameState(
         seed=seed,
         num_players=num_players,
         round_number=round_number,
-        dealer=first_round_dealer,
+        dealer=round_dealer,
         phase=phase,
         hands=dealt.hands,
         undealt=tuple(deck[used:]),
@@ -197,7 +235,7 @@ def new_game(num_players: int, seed: int) -> GameState:
         current_trick=None,
         trick_history=(),
         tricks_won=(0,) * num_players,
-        scores=(0,) * num_players,
+        scores=tuple(scores),
         to_act=to_act,
     )
 

@@ -2,7 +2,16 @@
 
 Card actions take IDs 0-59 (the card ID itself), bids 0-20 take 60-80 and the
 four trump choices take 81-84.
+
+The step API tests use hand-built states for 3 players in round 2, dealt from
+the unshuffled deck: seat 1 deals, seat 2 bids and leads first, the bidding
+order is (2, 0, 1), the hands are ((1, 4), (2, 5), (0, 3)) and R6 is turned
+up, so red is trump. wizard_deck() turns up a Wizard instead.
 """
+
+import dataclasses
+import random
+from typing import Any
 
 import pytest
 from hypothesis import given
@@ -20,11 +29,16 @@ from alphaansage.game.actions import (
     ChooseTrump,
     PlaceBid,
     PlayCard,
+    apply,
     decode_action,
     encode_action,
+    legal_actions,
 )
-from alphaansage.game.cards import DECK, NUM_CARDS, Suit, parse_card
-from alphaansage.game.rounds import MIN_PLAYERS, num_rounds
+from alphaansage.game.bidding import bidding_order
+from alphaansage.game.cards import DECK, NUM_CARDS, Suit, is_wizard, parse_card
+from alphaansage.game.dealing import deal, trump_suit
+from alphaansage.game.rounds import MAX_PLAYERS, MIN_PLAYERS, first_player, num_rounds
+from alphaansage.game.state import GameState, Phase, Trick, start_round, validate_state
 
 ALL_ACTIONS: list[Action] = [
     *(PlayCard(card) for card in DECK),
@@ -33,6 +47,11 @@ ALL_ACTIONS: list[Action] = [
 ]
 
 action_ids = st.integers(0, NUM_ACTIONS - 1)
+valid_players = st.integers(MIN_PLAYERS, MAX_PLAYERS)
+seeds = st.integers(0, 2**32 - 1)
+
+PLAYER_COUNTS = list(range(MIN_PLAYERS, MAX_PLAYERS + 1))
+WIZARD = parse_card("W1")
 
 
 # --------------------------------------------------------------- layout
@@ -146,3 +165,330 @@ def test_encode_bad_card_raises(card: int) -> None:
 def test_encode_bad_bid_raises(tricks: int) -> None:
     with pytest.raises(ValueError, match="bid"):
         encode_action(PlaceBid(tricks))
+
+
+# --------------------------------------------------------------- step API: helpers
+UNCHANGED_BY_BIDDING = (
+    "seed",
+    "num_players",
+    "round_number",
+    "dealer",
+    "hands",
+    "undealt",
+    "turned_up",
+    "trick_history",
+    "tricks_won",
+    "scores",
+)
+
+
+@st.composite
+def round_starts(draw: st.DrawFn) -> GameState:
+    """Draw the start of any round of any game, with arbitrary earlier scores."""
+    players = draw(valid_players)
+    round_number = draw(st.integers(1, num_rounds(players)))
+    scores = draw(st.lists(st.integers(-500, 500), min_size=players, max_size=players))
+    return start_round(players, draw(seeds), round_number, tuple(scores))
+
+
+def wizard_deck() -> tuple[int, ...]:
+    """Return a full deck that turns up a Wizard for 3 players in round 2."""
+    deck = [card for card in DECK if card != WIZARD]
+    deck.insert(6, WIZARD)
+    return tuple(deck)
+
+
+def bid_state(deck: tuple[int, ...] = DECK, **changes: Any) -> GameState:
+    """Return a BID state for 3 players in round 2 with no bids, then apply changes.
+
+    With a Wizard turned up, trump is set to blue, as if the dealer had
+    chosen it.
+    """
+    dealt = deal(deck, 3, 2)
+    assert dealt.turned_up is not None
+    turned_up = dealt.turned_up
+    state = GameState(
+        seed=0,
+        num_players=3,
+        round_number=2,
+        dealer=1,
+        phase=Phase.BID,
+        hands=dealt.hands,
+        undealt=tuple(deck[7:]),
+        turned_up=turned_up,
+        trump=Suit.BLUE if is_wizard(turned_up) else trump_suit(turned_up),
+        bids=(None, None, None),
+        current_trick=None,
+        trick_history=(),
+        tricks_won=(0, 0, 0),
+        scores=(30, -10, 0),
+        to_act=2,
+    )
+    return dataclasses.replace(state, **changes)
+
+
+def choose_trump_state(**changes: Any) -> GameState:
+    """Return a CHOOSE_TRUMP state with the dealer (seat 1) to act, then apply changes."""
+    state = bid_state(wizard_deck(), phase=Phase.CHOOSE_TRUMP, trump=None, to_act=1)
+    return dataclasses.replace(state, **changes)
+
+
+def finished_state() -> GameState:
+    """Return a FINISHED state for 3 players: every card played in round 20."""
+    return GameState(
+        seed=0,
+        num_players=3,
+        round_number=20,
+        dealer=1,
+        phase=Phase.FINISHED,
+        hands=((), (), ()),
+        undealt=(),
+        turned_up=None,
+        trump=None,
+        bids=(10, 5, 5),
+        current_trick=None,
+        trick_history=tuple(Trick(leader=0, cards=DECK[i : i + 3]) for i in range(0, 60, 3)),
+        tricks_won=(10, 5, 5),
+        scores=(150, 70, -30),
+        to_act=None,
+    )
+
+
+def find_seed(players: int, round_number: int, *, wizard: bool) -> int:
+    """Return the first seed whose deal for the round turns up a Wizard, or does not."""
+    zeros = (0,) * players
+    for seed in range(10_000):
+        turned_up = start_round(players, seed, round_number, zeros).turned_up
+        if (turned_up is not None and is_wizard(turned_up)) == wizard:
+            return seed
+    raise AssertionError("no such seed")  # pragma: no cover
+
+
+def play_to_bidding_end(state: GameState, rng: random.Random) -> list[GameState]:
+    """Take random legal actions until the round reaches PLAY.
+
+    Returns every state passed through, the start and the end included.
+    """
+    states = [state]
+    while states[-1].phase != Phase.PLAY:
+        states.append(apply(states[-1], rng.choice(legal_actions(states[-1]))))
+    return states
+
+
+# --------------------------------------------------------------- legal_actions
+def test_legal_actions_in_choose_trump_are_every_suit() -> None:
+    assert legal_actions(choose_trump_state()) == tuple(ChooseTrump(suit) for suit in Suit)
+
+
+def test_legal_actions_in_bid_are_zero_to_round_number() -> None:
+    assert legal_actions(bid_state()) == (PlaceBid(0), PlaceBid(1), PlaceBid(2))
+
+
+@given(round_starts())
+def test_legal_bids_grow_with_the_round(state: GameState) -> None:
+    if state.phase == Phase.CHOOSE_TRUMP:
+        state = apply(state, ChooseTrump(Suit.RED))
+    expected = tuple(PlaceBid(t) for t in range(state.round_number + 1))
+    assert legal_actions(state) == expected
+
+
+def test_legal_actions_once_finished_are_empty() -> None:
+    assert legal_actions(finished_state()) == ()
+
+
+@given(round_starts(), st.randoms(use_true_random=False))
+def test_legal_actions_are_sorted_unique_and_non_empty(
+    start: GameState, rng: random.Random
+) -> None:
+    for state in play_to_bidding_end(start, rng)[:-1]:
+        ids = [encode_action(action) for action in legal_actions(state)]
+        assert ids
+        assert ids == sorted(set(ids))
+
+
+def test_legal_actions_do_not_change_state() -> None:
+    state = bid_state()
+    legal_actions(state)
+    assert state == bid_state()
+
+
+# --------------------------------------------------------------- apply: trump choice
+@pytest.mark.parametrize("suit", list(Suit))
+def test_choosing_trump_sets_it_and_starts_bidding(suit: Suit) -> None:
+    before = choose_trump_state()
+    after = apply(before, ChooseTrump(suit))
+    assert after == dataclasses.replace(before, phase=Phase.BID, trump=suit, to_act=2)
+    validate_state(after)
+
+
+def test_round_with_trump_choice_reaches_play() -> None:
+    state = apply(choose_trump_state(), ChooseTrump(Suit.GREEN))
+    for bid in (1, 0, 2):  # Seats 2, 0 and 1, in bidding order.
+        state = apply(state, PlaceBid(bid))
+    assert state.phase == Phase.PLAY
+    assert state.trump == Suit.GREEN
+    assert state.bids == (0, 2, 1)
+    validate_state(state)
+
+
+@pytest.mark.parametrize("players", PLAYER_COUNTS)
+def test_seeded_round_with_trump_choice(players: int) -> None:
+    round_number = 3
+    seed = find_seed(players, round_number, wizard=True)
+    state = start_round(players, seed, round_number, (0,) * players)
+    assert state.phase == Phase.CHOOSE_TRUMP
+    states = play_to_bidding_end(state, random.Random(seed))
+    assert len(states) == players + 2  # The start, the trump choice, then one bid per seat.
+    assert states[1].phase == Phase.BID
+    assert states[1].trump is not None
+
+
+@pytest.mark.parametrize("players", PLAYER_COUNTS)
+def test_seeded_round_without_trump_choice(players: int) -> None:
+    round_number = 3
+    seed = find_seed(players, round_number, wizard=False)
+    state = start_round(players, seed, round_number, (0,) * players)
+    assert state.phase == Phase.BID
+    states = play_to_bidding_end(state, random.Random(seed))
+    assert len(states) == players + 1  # The start, then one bid per seat.
+    assert all(s.trump == state.trump for s in states)
+
+
+# --------------------------------------------------------------- apply: bidding
+def test_first_bid_is_recorded_for_the_seat_left_of_the_dealer() -> None:
+    before = bid_state()
+    after = apply(before, PlaceBid(1))
+    assert after == dataclasses.replace(before, bids=(None, None, 1), to_act=0)
+    validate_state(after)
+
+
+def test_bids_follow_bidding_order() -> None:
+    state = apply(bid_state(), PlaceBid(2))
+    state = apply(state, PlaceBid(0))
+    assert state.bids == (0, None, 2)
+    assert state.to_act == 1  # The dealer bids last.
+    assert state.phase == Phase.BID
+    validate_state(state)
+
+
+def test_last_bid_starts_play() -> None:
+    before = bid_state(bids=(0, None, 2), to_act=1)
+    after = apply(before, PlaceBid(1))
+    assert after == dataclasses.replace(
+        before,
+        phase=Phase.PLAY,
+        bids=(0, 1, 2),
+        current_trick=Trick(leader=2, cards=()),
+        to_act=2,
+    )
+    validate_state(after)
+
+
+@pytest.mark.parametrize("bid", [0, 1, 2])
+def test_every_legal_bid_is_accepted(bid: int) -> None:
+    assert apply(bid_state(), PlaceBid(bid)).bids == (None, None, bid)
+
+
+@given(round_starts(), st.randoms(use_true_random=False))
+def test_random_bidding_passes_through_valid_states(start: GameState, rng: random.Random) -> None:
+    for state in play_to_bidding_end(start, rng):
+        validate_state(state)
+
+
+@given(round_starts(), st.randoms(use_true_random=False))
+def test_bidding_ends_in_play_with_the_first_player_leading(
+    start: GameState, rng: random.Random
+) -> None:
+    end = play_to_bidding_end(start, rng)[-1]
+    lead = first_player(start.num_players, start.round_number)
+    assert end.phase == Phase.PLAY
+    assert all(bid is not None for bid in end.bids)
+    assert end.current_trick == Trick(leader=lead, cards=())
+    assert end.to_act == lead
+
+
+@given(round_starts(), st.randoms(use_true_random=False))
+def test_every_seat_bids_once_in_bidding_order(start: GameState, rng: random.Random) -> None:
+    states = play_to_bidding_end(start, rng)
+    bidders = [s.to_act for s in states[:-1] if s.phase == Phase.BID]
+    assert bidders == list(bidding_order(start.num_players, start.round_number))
+
+
+@given(round_starts(), st.randoms(use_true_random=False))
+def test_bidding_changes_nothing_but_bids_and_turn(start: GameState, rng: random.Random) -> None:
+    end = play_to_bidding_end(start, rng)[-1]
+    for name in UNCHANGED_BY_BIDDING:
+        assert getattr(end, name) == getattr(start, name), name
+
+
+@given(round_starts(), st.randoms(use_true_random=False))
+def test_apply_is_deterministic(start: GameState, rng: random.Random) -> None:
+    state = start
+    while state.phase != Phase.PLAY:
+        action = rng.choice(legal_actions(state))
+        assert apply(state, action) == apply(state, action)
+        state = apply(state, action)
+
+
+def test_apply_does_not_change_state() -> None:
+    state = bid_state()
+    apply(state, PlaceBid(1))
+    assert state == bid_state()
+    trump_state = choose_trump_state()
+    apply(trump_state, ChooseTrump(Suit.RED))
+    assert trump_state == choose_trump_state()
+
+
+# --------------------------------------------------------------- apply: illegal actions
+@pytest.mark.parametrize(
+    ("state", "action"),
+    [
+        pytest.param(choose_trump_state(), PlaceBid(0), id="bid-during-trump-choice"),
+        pytest.param(choose_trump_state(), PlayCard(2), id="card-during-trump-choice"),
+        pytest.param(bid_state(), ChooseTrump(Suit.RED), id="trump-during-bidding"),
+        pytest.param(bid_state(wizard_deck()), ChooseTrump(Suit.RED), id="trump-chosen-twice"),
+        pytest.param(bid_state(), PlayCard(0), id="card-during-bidding"),
+        pytest.param(bid_state(), PlaceBid(3), id="bid-above-round"),
+        pytest.param(bid_state(), PlaceBid(MAX_BID), id="bid-max-in-small-round"),
+        pytest.param(bid_state(), PlaceBid(-1), id="bid-negative"),
+        pytest.param(finished_state(), PlaceBid(0), id="bid-when-finished"),
+        pytest.param(finished_state(), ChooseTrump(Suit.RED), id="trump-when-finished"),
+        pytest.param(finished_state(), PlayCard(0), id="card-when-finished"),
+    ],
+)
+def test_illegal_actions_are_rejected(state: GameState, action: Action) -> None:
+    with pytest.raises(ValueError, match="not legal"):
+        apply(state, action)
+
+
+@pytest.mark.parametrize(
+    ("state", "action", "phase"),
+    [
+        pytest.param(choose_trump_state(), PlaceBid(0), "CHOOSE_TRUMP", id="trump-choice"),
+        pytest.param(bid_state(), ChooseTrump(Suit.RED), "BID", id="bidding"),
+        pytest.param(finished_state(), PlaceBid(0), "FINISHED", id="finished"),
+    ],
+)
+def test_illegal_action_error_names_action_and_phase(
+    state: GameState, action: Action, phase: str
+) -> None:
+    with pytest.raises(ValueError, match=phase) as info:
+        apply(state, action)
+    assert repr(action) in str(info.value)
+
+
+@given(round_starts(), st.randoms(use_true_random=False), st.integers(1, 20))
+def test_bids_above_the_round_are_rejected_throughout(
+    start: GameState, rng: random.Random, excess: int
+) -> None:
+    for state in play_to_bidding_end(start, rng)[:-1]:
+        if state.phase == Phase.BID:
+            with pytest.raises(ValueError, match="not legal"):
+                apply(state, PlaceBid(state.round_number + excess))
+
+
+def test_rejected_action_does_not_change_state() -> None:
+    state = bid_state()
+    with pytest.raises(ValueError, match="not legal"):
+        apply(state, PlaceBid(3))
+    assert state == bid_state()
