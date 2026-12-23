@@ -78,7 +78,17 @@ def encode_action(action: Action) -> int:
         ValueError: If a PlayCard's card is outside 0 to NUM_CARDS - 1, or a
             PlaceBid's tricks is outside 0 to MAX_BID.
     """
-    raise NotImplementedError
+    match action:
+        case PlayCard(card):
+            if not 0 <= card < NUM_CARDS:
+                raise ValueError(f"Invalid card ID: {card}")
+            return CARD_OFFSET + card
+        case PlaceBid(tricks):
+            if not 0 <= tricks <= MAX_BID:
+                raise ValueError(f"Invalid bid: {tricks}")
+            return BID_OFFSET + tricks
+        case ChooseTrump(suit):
+            return TRUMP_OFFSET + suit.value
 
 
 def decode_action(action_id: int) -> Action:
@@ -95,4 +105,10 @@ def decode_action(action_id: int) -> Action:
     Raises:
         ValueError: If the action ID is outside 0 to NUM_ACTIONS - 1.
     """
-    raise NotImplementedError
+    if not 0 <= action_id < NUM_ACTIONS:
+        raise ValueError(f"Invalid action ID: {action_id}")
+    if action_id < BID_OFFSET:
+        return PlayCard(action_id - CARD_OFFSET)
+    if action_id < TRUMP_OFFSET:
+        return PlaceBid(action_id - BID_OFFSET)
+    return ChooseTrump(Suit(action_id - TRUMP_OFFSET))
