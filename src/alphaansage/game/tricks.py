@@ -10,7 +10,24 @@ may always be played instead. Trump has no effect on which cards are legal.
 
 from collections.abc import Sequence
 
-from alphaansage.game.cards import Suit
+from alphaansage.game.cards import NUM_CARDS, Suit, is_jester, suit_of
+from alphaansage.game.rounds import MAX_PLAYERS
+
+
+def _check_cards(cards: Sequence[int]) -> None:
+    """Raise ValueError if any card ID is out of range or appears twice."""
+    for card in cards:
+        if not 0 <= card < NUM_CARDS:
+            raise ValueError(f"Invalid card ID: {card}")
+    if len(set(cards)) != len(cards):
+        raise ValueError("A card appears more than once.")
+
+
+def _check_trick(trick: Sequence[int]) -> None:
+    """Raise ValueError if the trick is not a valid trick in progress."""
+    if len(trick) >= MAX_PLAYERS:
+        raise ValueError(f"A trick in progress holds fewer than {MAX_PLAYERS} cards.")
+    _check_cards(trick)
 
 
 def led_suit(trick: Sequence[int]) -> Suit | None:
@@ -32,7 +49,14 @@ def led_suit(trick: Sequence[int]) -> Suit | None:
         ValueError: If any card ID is out of range, the trick holds a card
             more than once, or the trick holds MAX_PLAYERS or more cards.
     """
-    raise NotImplementedError
+    _check_trick(trick)
+    for card in trick:
+        if is_jester(card):
+            continue
+        # The first card that is not a Jester decides: a Wizard has no suit,
+        # so suit_of gives None and the trick has no led suit.
+        return suit_of(card)
+    return None
 
 
 def legal_plays(hand: Sequence[int], trick: Sequence[int]) -> tuple[int, ...]:
@@ -55,4 +79,13 @@ def legal_plays(hand: Sequence[int], trick: Sequence[int]) -> tuple[int, ...]:
             appears more than once across the hand and the trick, or the trick
             holds MAX_PLAYERS or more cards.
     """
-    raise NotImplementedError
+    if not hand:
+        raise ValueError("The hand must hold at least one card.")
+    _check_cards([*hand, *trick])
+
+    suit = led_suit(trick)
+    if suit is None or all(suit_of(card) != suit for card in hand):
+        return tuple(hand)
+    # Wizards and Jesters have no suit, so suit_of gives None for them and
+    # they stay legal alongside the cards of the led suit.
+    return tuple(card for card in hand if suit_of(card) in (suit, None))
