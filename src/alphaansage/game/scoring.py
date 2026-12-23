@@ -26,4 +26,10 @@ def round_score(bid: Bid, tricks_taken: int) -> int:
     Raises:
         ValueError: If the bid or the tricks taken is negative.
     """
-    raise NotImplementedError
+    if bid < 0:
+        raise ValueError("bids cannot be negative")
+
+    if tricks_taken < 0:
+        raise ValueError("tricks taken cannot be negative")
+
+    return (20 + (tricks_taken * 10)) if bid == tricks_taken else (-10 * abs(bid - tricks_taken))
