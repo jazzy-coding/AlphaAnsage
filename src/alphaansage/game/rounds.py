@@ -5,6 +5,8 @@ seat up, wrapping from the last seat back to seat 0. Rounds are numbered
 from 1, and seat 0 deals round 1.
 """
 
+from alphaansage.game.cards import NUM_CARDS
+
 MIN_PLAYERS: int = 3
 MAX_PLAYERS: int = 6
 
@@ -25,7 +27,10 @@ def num_rounds(num_players: int) -> int:
         ValueError: If the player count is outside MIN_PLAYERS to
             MAX_PLAYERS.
     """
-    raise NotImplementedError
+    if MIN_PLAYERS <= num_players <= MAX_PLAYERS:
+        return NUM_CARDS // num_players
+    else:
+        raise ValueError("num_players must be between 3 and 6 inclusive.")
 
 
 def hand_size(num_players: int, round_number: int) -> int:
@@ -44,7 +49,12 @@ def hand_size(num_players: int, round_number: int) -> int:
         ValueError: If the player count is outside MIN_PLAYERS to
             MAX_PLAYERS, or the round is outside 1 to num_rounds(num_players).
     """
-    raise NotImplementedError
+    if (
+        (MIN_PLAYERS <= num_players <= MAX_PLAYERS) and
+        (1 <= round_number <= num_rounds(num_players))):
+        return round_number
+    else:
+        raise ValueError("Number of players must be in [3, 6] and round number must be valid.")
 
 
 def dealer(num_players: int, round_number: int) -> int:
