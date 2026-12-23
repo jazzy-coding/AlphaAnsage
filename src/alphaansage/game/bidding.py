@@ -5,13 +5,18 @@ num_players - 1, "to the left" means seat + 1 (wrapping round), and rounds are
 numbered from 1.
 
 Under the standard rules there is no limit on the sum of the bids. The house
-rule that stops the bids adding up to the number of tricks is not used.
+rule that stops the bids adding up to the number of tricks is not used (yet!).
 """
 
 from collections.abc import Sequence
 
+from alphaansage.game.rounds import first_player, hand_size
 
-def legal_bids(num_players: int, round_number: int) -> tuple[int, ...]:
+type Bid = int
+"""A number of tricks a player bids to win, from 0 to the round number."""
+
+
+def legal_bids(num_players: int, round_number: int) -> tuple[Bid, ...]:
     """Return the bids a player may make in a round.
 
     In round r a player may bid any number of tricks from 0 to r inclusive.
@@ -27,10 +32,10 @@ def legal_bids(num_players: int, round_number: int) -> tuple[int, ...]:
         ValueError: If the player count is outside MIN_PLAYERS to
             MAX_PLAYERS, or the round is outside 1 to num_rounds(num_players).
     """
-    raise NotImplementedError
+    return tuple(range(hand_size(num_players, round_number) + 1))
 
 
-def is_legal_bid(num_players: int, round_number: int, bid: int) -> bool:
+def is_legal_bid(num_players: int, round_number: int, bid: Bid) -> bool:
     """Return True if a bid is legal in a round.
 
     Args:
@@ -45,7 +50,7 @@ def is_legal_bid(num_players: int, round_number: int, bid: int) -> bool:
         ValueError: If the player count is outside MIN_PLAYERS to
             MAX_PLAYERS, or the round is outside 1 to num_rounds(num_players).
     """
-    raise NotImplementedError
+    return bid in legal_bids(num_players, round_number)
 
 
 def bidding_order(num_players: int, round_number: int) -> tuple[int, ...]:
@@ -65,10 +70,11 @@ def bidding_order(num_players: int, round_number: int) -> tuple[int, ...]:
         ValueError: If the player count is outside MIN_PLAYERS to
             MAX_PLAYERS, or the round is outside 1 to num_rounds(num_players).
     """
-    raise NotImplementedError
+    start = first_player(num_players, round_number)
+    return tuple((start + i) % num_players for i in range(num_players))
 
 
-def next_bidder(num_players: int, round_number: int, bids: Sequence[int]) -> int | None:
+def next_bidder(num_players: int, round_number: int, bids: Sequence[Bid]) -> int | None:
     """Return the seat that bids next, given the bids made so far.
 
     Args:
@@ -86,4 +92,14 @@ def next_bidder(num_players: int, round_number: int, bids: Sequence[int]) -> int
             more bids have been made than there are players, or any bid made
             is not legal in the round.
     """
-    raise NotImplementedError
+    bid_order = bidding_order(num_players, round_number)
+
+    if len(bids) > len(bid_order):
+        raise ValueError("More bids have been made than there are players.")
+    if not all(is_legal_bid(num_players, round_number, bid) for bid in bids):
+        raise ValueError("Every bid must be from 0 to the round number.")
+
+    if len(bid_order) == len(bids):
+        return None
+    else:
+        return bid_order[len(bids)]
