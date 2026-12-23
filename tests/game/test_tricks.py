@@ -4,15 +4,27 @@ The led suit is set by the first suited card, so leading Jesters are skipped. A
 Wizard played before any suited card means the trick has no led suit. A player
 holding the led suit must follow it, but Wizards and Jesters can always be
 played. A Wizard played after a suited card does not remove the duty to follow.
+
+The first Wizard wins a trick. Otherwise the highest trump wins, or failing that
+the highest card of the led suit; cards of other suits lose whatever their rank.
+A trick of only Jesters goes to the first Jester.
 """
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from alphaansage.game.cards import DECK, Suit, is_jester, is_wizard, parse_card, suit_of
-from alphaansage.game.rounds import MAX_PLAYERS
-from alphaansage.game.tricks import led_suit, legal_plays
+from alphaansage.game.cards import (
+    DECK,
+    Suit,
+    is_jester,
+    is_wizard,
+    parse_card,
+    rank_of,
+    suit_of,
+)
+from alphaansage.game.rounds import MAX_PLAYERS, MIN_PLAYERS
+from alphaansage.game.tricks import led_suit, legal_plays, trick_winner
 
 MAX_HAND = len(DECK) // 3  # The largest hand: the final round with 3 players.
 
@@ -218,3 +230,164 @@ def test_rejects_full_trick() -> None:
 @given(tricks)
 def test_accepts_any_trick_shorter_than_max_players(trick: list[int]) -> None:
     led_suit(trick)
+
+
+# --------------------------------------------------------------- trick winner
+@st.composite
+def completed_trick(draw: st.DrawFn) -> tuple[list[int], int, Suit | None]:
+    """Draw a completed trick, the seat that led it and the trump suit."""
+    deck = draw(st.permutations(DECK))
+    num_players = draw(st.integers(MIN_PLAYERS, MAX_PLAYERS))
+    leader = draw(st.integers(0, num_players - 1))
+    trump = draw(st.sampled_from([None, *Suit]))
+    return list(deck[:num_players]), leader, trump
+
+
+def winning_card(trick: list[int], leader: int, trump: Suit | None) -> int:
+    """Return the card played by the seat that wins the trick."""
+    return trick[(trick_winner(trick, leader, trump) - leader) % len(trick)]
+
+
+@pytest.mark.parametrize(
+    ("trick", "trump", "expected"),
+    [
+        # Wizards.
+        pytest.param("W1 R13 B13", None, 0, id="wizard-led"),
+        pytest.param("R5 W2 W1", Suit.RED, 1, id="first-wizard-of-two"),
+        pytest.param("R13 B13 W3", Suit.RED, 2, id="wizard-beats-trump"),
+        pytest.param("J1 W1 R5", None, 1, id="wizard-after-jester"),
+        pytest.param("W1 W2 W3 W4", Suit.BLUE, 0, id="only-wizards"),
+        # Trump.
+        pytest.param("R13 B2 G5", Suit.BLUE, 1, id="low-trump-beats-led-high"),
+        pytest.param("R5 B2 B9", Suit.BLUE, 2, id="highest-trump"),
+        pytest.param("R5 B2 R13", Suit.BLUE, 1, id="trump-beats-higher-led"),
+        pytest.param("B5 R13 B9", Suit.BLUE, 2, id="trump-led"),
+        pytest.param("J1 B2 R13", Suit.BLUE, 1, id="trump-led-after-jester"),
+        pytest.param("R5 G13 J1", Suit.BLUE, 0, id="trump-not-played"),
+        # Led suit, no trump played.
+        pytest.param("R7 B13 G13", None, 0, id="off-suit-high-cards-lose"),
+        pytest.param("R7 B13 G13", Suit.YELLOW, 0, id="off-suit-lose-with-trump"),
+        pytest.param("R7 R9 R3", None, 1, id="highest-led"),
+        pytest.param("R1 Y13 R13 B13 G13", None, 2, id="highest-led-among-off-suit"),
+        pytest.param("J1 R5 B13 R6", None, 3, id="led-suit-set-after-jester"),
+        pytest.param("R5 J1 J2", None, 0, id="jesters-lose-to-led"),
+        pytest.param("J1 J2 B3", None, 2, id="suited-beats-leading-jesters"),
+        pytest.param("R1 R2 R3 R4 R5 R6", None, 5, id="max-players"),
+        # Only Jesters.
+        pytest.param("J1 J2 J3", None, 0, id="only-jesters"),
+        pytest.param("J3 J1 J2 J4", Suit.RED, 0, id="only-jesters-with-trump"),
+    ],
+)
+def test_trick_winner(trick: str, trump: Suit | None, expected: int) -> None:
+    assert trick_winner(cards(trick), 0, trump) == expected
+
+
+@pytest.mark.parametrize(
+    ("trick", "leader", "expected"),
+    [
+        pytest.param("R7 R9 R3", 1, 2, id="leader-1"),
+        pytest.param("R7 R9 R3", 2, 0, id="wraps-around"),
+        pytest.param("J1 J2 J3", 2, 2, id="only-jesters-leader-wins"),
+        pytest.param("R7 R3 R5 R13", 3, 2, id="four-players-wraps"),
+        pytest.param("R1 R2 W1 R4 R5 R6", 4, 0, id="six-players-wizard"),
+    ],
+)
+def test_trick_winner_counts_seats_from_the_leader(trick: str, leader: int, expected: int) -> None:
+    assert trick_winner(cards(trick), leader, None) == expected
+
+
+@given(completed_trick())
+def test_trick_winner_is_a_seat(case: tuple[list[int], int, Suit | None]) -> None:
+    trick, leader, trump = case
+    assert 0 <= trick_winner(trick, leader, trump) < len(trick)
+
+
+@given(completed_trick(), st.integers(0, MAX_PLAYERS - 1))
+def test_trick_winner_moves_with_the_leader(
+    case: tuple[list[int], int, Suit | None], other: int
+) -> None:
+    trick, leader, trump = case
+    other %= len(trick)
+    n = len(trick)
+    assert (trick_winner(trick, leader, trump) - leader) % n == (
+        trick_winner(trick, other, trump) - other
+    ) % n
+
+
+@given(completed_trick())
+def test_first_wizard_wins(case: tuple[list[int], int, Suit | None]) -> None:
+    trick, leader, trump = case
+    wizards = [card for card in trick if is_wizard(card)]
+    if wizards:
+        assert winning_card(trick, leader, trump) == wizards[0]
+
+
+@given(completed_trick())
+def test_highest_trump_wins_without_a_wizard(case: tuple[list[int], int, Suit | None]) -> None:
+    trick, leader, trump = case
+    trumps = [card for card in trick if suit_of(card) == trump]
+    if trump is not None and trumps and not any(is_wizard(card) for card in trick):
+        assert winning_card(trick, leader, trump) == max(trumps, key=rank_of)
+
+
+@given(completed_trick())
+def test_highest_led_card_wins_without_wizard_or_trump(
+    case: tuple[list[int], int, Suit | None],
+) -> None:
+    trick, leader, trump = case
+    if any(is_wizard(card) or suit_of(card) == trump for card in trick):
+        return
+    suited = [card for card in trick if suit_of(card) is not None]
+    if suited:
+        led = [card for card in suited if suit_of(card) == suit_of(suited[0])]
+        assert winning_card(trick, leader, trump) == max(led, key=rank_of)
+
+
+@given(completed_trick())
+def test_jester_wins_only_if_all_are_jesters(case: tuple[list[int], int, Suit | None]) -> None:
+    trick, leader, trump = case
+    won_by_jester = is_jester(winning_card(trick, leader, trump))
+    assert won_by_jester == all(is_jester(card) for card in trick)
+
+
+@given(completed_trick())
+def test_trick_winner_does_not_change_the_trick(case: tuple[list[int], int, Suit | None]) -> None:
+    trick, leader, trump = case
+    before = list(trick)
+    trick_winner(trick, leader, trump)
+    assert trick == before
+
+
+def test_trick_winner_accepts_a_list() -> None:
+    trick = cards("R7 R9 R3")
+    assert trick_winner(list(trick), 0, None) == trick_winner(trick, 0, None)
+
+
+@pytest.mark.parametrize(
+    "trick",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("R7 R9", id="too-few"),
+        pytest.param("R1 R2 R3 R4 R5 R6 R7", id="too-many"),
+    ],
+)
+def test_trick_winner_rejects_wrong_trick_size(trick: str) -> None:
+    with pytest.raises(ValueError, match="trick"):
+        trick_winner(cards(trick), 0, None)
+
+
+@pytest.mark.parametrize("bad", [-1, len(DECK), 100])
+def test_trick_winner_rejects_out_of_range_cards(bad: int) -> None:
+    with pytest.raises(ValueError, match="card"):
+        trick_winner([*cards("R7 R9"), bad], 0, None)
+
+
+def test_trick_winner_rejects_card_twice() -> None:
+    with pytest.raises(ValueError, match="card"):
+        trick_winner(cards("R7 R9 R7"), 0, None)
+
+
+@pytest.mark.parametrize("leader", [-1, 3, 6])
+def test_trick_winner_rejects_bad_leader(leader: int) -> None:
+    with pytest.raises(ValueError, match="leader"):
+        trick_winner(cards("R7 R9 R3"), leader, None)
