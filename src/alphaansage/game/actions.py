@@ -37,11 +37,13 @@ these functions only apply them to a GameState. A round starts like this:
 Card play (the PLAY phase) is not handled yet.
 """
 
+import dataclasses
 from dataclasses import dataclass
 
+from alphaansage.game.bidding import bidding_order, legal_bids, next_bidder
 from alphaansage.game.cards import NUM_CARDS, Suit
-from alphaansage.game.rounds import MIN_PLAYERS
-from alphaansage.game.state import GameState
+from alphaansage.game.rounds import MIN_PLAYERS, first_player
+from alphaansage.game.state import GameState, Phase, Trick
 
 MAX_BID: int = NUM_CARDS // MIN_PLAYERS
 NUM_BIDS: int = MAX_BID + 1
@@ -148,7 +150,15 @@ def legal_actions(state: GameState) -> tuple[Action, ...]:
     Raises:
         NotImplementedError: In the PLAY phase, which is not handled yet.
     """
-    raise NotImplementedError
+    match state.phase:
+        case Phase.CHOOSE_TRUMP:
+            return tuple(ChooseTrump(suit) for suit in Suit)
+        case Phase.BID:
+            return tuple(PlaceBid(bid) for bid in legal_bids(state.num_players, state.round_number))
+        case Phase.PLAY:
+            raise NotImplementedError("Card play is not handled yet.")
+        case Phase.FINISHED:
+            return ()
 
 
 def apply(state: GameState, action: Action) -> GameState:
@@ -178,4 +188,32 @@ def apply(state: GameState, action: Action) -> GameState:
             and the phase.
         NotImplementedError: In the PLAY phase, which is not handled yet.
     """
-    raise NotImplementedError
+    if action not in legal_actions(state):
+        raise ValueError(f"{action!r} is not legal in the {state.phase.name} phase.")
+
+    n, r = state.num_players, state.round_number
+    match action:
+        case ChooseTrump(suit):
+            return dataclasses.replace(
+                state, phase=Phase.BID, trump=suit, to_act=first_player(n, r)
+            )
+        case PlaceBid(tricks):
+            assert state.to_act is not None  # Someone always acts in the BID phase.
+            bids = list(state.bids)
+            bids[state.to_act] = tricks
+            made = [bid for seat in bidding_order(n, r) if (bid := bids[seat]) is not None]
+            bidder = next_bidder(n, r, made)
+            if bidder is not None:
+                return dataclasses.replace(state, bids=tuple(bids), to_act=bidder)
+            lead = first_player(n, r)
+            return dataclasses.replace(
+                state,
+                phase=Phase.PLAY,
+                bids=tuple(bids),
+                current_trick=Trick(leader=lead, cards=()),
+                to_act=lead,
+            )
+        case PlayCard():
+            # Unreachable: legal_actions raises in PLAY, the only phase where
+            # a card is legal.
+            raise NotImplementedError("Card play is not handled yet.")
