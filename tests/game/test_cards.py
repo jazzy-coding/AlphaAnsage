@@ -3,6 +3,8 @@
 import random
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from alphaansage.game.cards import (
     DECK,
@@ -122,6 +124,16 @@ def test_card_str_round_trips(card: int) -> None:
 def test_parse_card_rejects_garbage(text: str) -> None:
     with pytest.raises(ValueError, match="card"):
         parse_card(text)
+
+
+@given(st.text())
+def test_parse_card_returns_a_deck_card_or_raises(text: str) -> None:
+    try:
+        card = parse_card(text)
+    except ValueError:
+        return
+    assert card in DECK
+    assert card_str(card) == text[0] + str(int(text[1:]))
 
 
 # --------------------------------------------------------------- shuffling
