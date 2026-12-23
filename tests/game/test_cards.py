@@ -1,5 +1,7 @@
 """Unit tests for alphaansage.game.cards."""
 
+import random
+
 import pytest
 
 from alphaansage.game.cards import (
@@ -15,6 +17,7 @@ from alphaansage.game.cards import (
     make_card,
     parse_card,
     rank_of,
+    shuffled_deck,
     suit_of,
 )
 
@@ -119,3 +122,57 @@ def test_card_str_round_trips(card: int) -> None:
 def test_parse_card_rejects_garbage(text: str) -> None:
     with pytest.raises(ValueError, match="card"):
         parse_card(text)
+
+
+# --------------------------------------------------------------- shuffling
+@pytest.mark.parametrize("seed", [0, 1, 42, 2**32 + 7])
+def test_same_seed_gives_same_order(seed: int) -> None:
+    assert shuffled_deck(random.Random(seed)) == shuffled_deck(random.Random(seed))
+
+
+@pytest.mark.parametrize("seed", [0, 1, 42, 2**32 + 7])
+def test_shuffle_is_a_permutation_of_the_deck(seed: int) -> None:
+    deck = shuffled_deck(random.Random(seed))
+    assert len(deck) == NUM_CARDS
+    assert sorted(deck) == list(DECK)
+
+
+def test_shuffle_changes_the_order() -> None:
+    assert shuffled_deck(random.Random(0)) != list(DECK)
+
+
+def test_different_seeds_give_different_orders() -> None:
+    orders = {tuple(shuffled_deck(random.Random(seed))) for seed in range(10)}
+    assert len(orders) == 10
+
+
+def test_shuffle_advances_the_rng() -> None:
+    rng = random.Random(0)
+    assert shuffled_deck(rng) != shuffled_deck(rng)
+
+
+def test_shuffle_returns_a_fresh_list() -> None:
+    first = shuffled_deck(random.Random(0))
+    first.clear()
+    assert shuffled_deck(random.Random(0))
+    assert len(DECK) == NUM_CARDS
+
+
+def test_shuffle_ignores_global_random_state() -> None:
+    random.seed(1)
+    a = shuffled_deck(random.Random(0))
+    random.seed(2)
+    b = shuffled_deck(random.Random(0))
+    assert a == b
+
+
+def test_shuffle_does_not_touch_global_random_state() -> None:
+    random.seed(0)
+    state = random.getstate()
+    shuffled_deck(random.Random(1))
+    assert random.getstate() == state
+
+
+def test_shuffle_requires_an_rng() -> None:
+    with pytest.raises(TypeError):
+        shuffled_deck()  # type: ignore[call-arg]

@@ -1,5 +1,6 @@
 """Module for the Wizard card representations."""
 
+import random
 from enum import Enum
 
 NUM_CARDS: int = 60
@@ -171,3 +172,21 @@ def card_str(card_id: int) -> str:
     suit = suit_of(card_id)
     assert suit is not None
     return f"{_SUIT_LETTERS[suit]}{rank_of(card_id)}"
+
+
+def shuffled_deck(rng: random.Random) -> list[int]:
+    """Return a new list of the full deck in a random order.
+
+    Only the given RNG is used, never the global random state, so the same
+    seed always gives the same order.
+
+    Args:
+        rng: The random number generator to shuffle with. It is advanced by
+            the shuffle.
+
+    Returns:
+        A new list holding every card ID once.
+    """
+    deck = list(DECK)
+    rng.shuffle(deck)
+    return deck
