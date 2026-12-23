@@ -2,11 +2,13 @@
 
 The hand-built states use 3 players in round 2, dealt from the unshuffled
 deck: seat 1 deals, seat 2 bids and leads first, the hands are
-((1, 4), (2, 5), (0, 3)) and R6 is turned up, so red is trump.
+((1, 4), (2, 5), (0, 3)) and R6 is turned up, so red is trump. Round 1 has
+been scored as round_history(1).
 """
 
 import dataclasses
 import random
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -36,6 +38,25 @@ seeds = st.integers(0, 2**32 - 1)
 WIZARD = parse_card("W1")
 
 
+def round_history(rounds: int) -> tuple[tuple[int, ...], ...]:
+    """Return the points of the first rounds of a 3-player game, one row per round.
+
+    In round r seat 0 bids 0 and takes nothing (20), seat 1 bids 1 and takes
+    nothing (-10), and seat 2 bids r and takes every trick (20 + 10 * r).
+    """
+    return tuple((20, -10, 20 + 10 * r) for r in range(1, rounds + 1))
+
+
+def zero_history(players: int, round_number: int) -> tuple[tuple[int, ...], ...]:
+    """Return a round_scores of 0 points in every round before round_number."""
+    return ((0,) * players,) * (round_number - 1)
+
+
+def totals(round_scores: Sequence[Sequence[int]], players: int = 3) -> tuple[int, ...]:
+    """Return each seat's total over the rows of a round_scores."""
+    return tuple(sum(row[seat] for row in round_scores) for seat in range(players))
+
+
 def dealt_state(deck: tuple[int, ...] = DECK, **changes: Any) -> GameState:
     """Return a valid BID state for 3 players in round 2, then apply changes.
 
@@ -59,7 +80,8 @@ def dealt_state(deck: tuple[int, ...] = DECK, **changes: Any) -> GameState:
         current_trick=None,
         trick_history=(),
         tricks_won=(0, 0, 0),
-        scores=(0, 0, 0),
+        scores=totals(round_history(1)),
+        round_scores=round_history(1),
         to_act=0,
     )
     return dataclasses.replace(state, **changes)
@@ -96,6 +118,28 @@ def play_state(**changes: Any) -> GameState:
     return dataclasses.replace(state, **changes)
 
 
+def last_trick_state(**changes: Any) -> GameState:
+    """Return a valid PLAY state at the start of round 2's last trick, then apply changes.
+
+    Seat 1 won the first trick with R2 and leads the second.
+    """
+    state = play_state(
+        hands=((4,), (5,), (3,)),
+        current_trick=Trick(leader=1, cards=()),
+        trick_history=(Trick(leader=2, cards=(0, 1, 2)),),
+        tricks_won=(0, 1, 0),
+        to_act=1,
+    )
+    return dataclasses.replace(state, **changes)
+
+
+# The final round's 20 tricks, which hold every card.
+FINAL_TRICKS = tuple(Trick(leader=0, cards=DECK[i : i + 3]) for i in range(0, 60, 3))
+
+# Every round of the finished game: the final round's bids of (10, 5, 5) were all made.
+FINISHED_ROUND_SCORES = (*round_history(19), (120, 70, 70))
+
+
 def finished_state(**changes: Any) -> GameState:
     """Return a valid FINISHED state for 3 players, then apply changes.
 
@@ -113,12 +157,32 @@ def finished_state(**changes: Any) -> GameState:
         trump=None,
         bids=(10, 5, 5),
         current_trick=None,
-        trick_history=tuple(Trick(leader=0, cards=DECK[i : i + 3]) for i in range(0, 60, 3)),
+        trick_history=FINAL_TRICKS,
         tricks_won=(10, 5, 5),
-        scores=(150, 70, -30),
+        scores=totals(FINISHED_ROUND_SCORES),
+        round_scores=FINISHED_ROUND_SCORES,
         to_act=None,
     )
     return dataclasses.replace(state, **changes)
+
+
+def finished_early_state() -> GameState:
+    """Return a FINISHED state for 3 players in round 19, before the final round.
+
+    It breaks only the rule that a game finishes in its final round.
+    """
+    round_scores = (*round_history(18), (120, 70, 60))
+    return finished_state(
+        round_number=19,
+        dealer=dealer(3, 19),
+        turned_up=DECK[57],
+        undealt=DECK[58:],
+        bids=(10, 5, 4),
+        trick_history=FINAL_TRICKS[:19],
+        tricks_won=(10, 5, 4),
+        scores=totals(round_scores),
+        round_scores=round_scores,
+    )
 
 
 def all_cards(state: GameState) -> list[int]:
@@ -181,6 +245,7 @@ def test_new_game_has_no_bids_tricks_or_points(players: int, seed: int) -> None:
     assert state.trick_history == ()
     assert state.tricks_won == (0,) * players
     assert state.scores == (0,) * players
+    assert state.round_scores == ()
 
 
 @given(valid_players, seeds)
@@ -249,6 +314,7 @@ def test_new_game_uses_tuples_throughout(players: int, seed: int) -> None:
     assert all(isinstance(hand, tuple) for hand in state.hands)
     assert isinstance(state.tricks_won, tuple)
     assert isinstance(state.scores, tuple)
+    assert isinstance(state.round_scores, tuple)
 
 
 def test_equal_states_hash_equally() -> None:
@@ -265,6 +331,7 @@ def test_equal_states_hash_equally() -> None:
         pytest.param(dealt_state(bids=(0, None, 2), to_act=1), id="bid-dealer-last"),
         pytest.param(choose_trump_state(), id="choose-trump"),
         pytest.param(play_state(), id="play"),
+        pytest.param(last_trick_state(), id="play-last-trick"),
         pytest.param(finished_state(), id="finished"),
     ],
 )
@@ -292,6 +359,19 @@ def test_any_chosen_suit_is_valid_after_a_wizard(suit: Suit) -> None:
         pytest.param(dealt_state(bids=(None, 1)), id="bids-short"),
         pytest.param(dealt_state(tricks_won=(0, 0, 0, 0)), id="tricks-won-long"),
         pytest.param(dealt_state(scores=(0, 0)), id="scores-short"),
+        # Round scores.
+        pytest.param(dealt_state(round_scores=(), scores=(0, 0, 0)), id="round-scores-row-missing"),
+        pytest.param(
+            dealt_state(round_scores=(*round_history(1), (0, 0, 0))), id="round-scores-extra-row"
+        ),
+        pytest.param(
+            dealt_state(round_scores=((20, -10),), scores=(20, -10, 0)), id="round-scores-row-short"
+        ),
+        pytest.param(dealt_state(scores=(20, -10, 40)), id="scores-not-round-total"),
+        pytest.param(
+            finished_state(round_scores=round_history(19), scores=totals(round_history(19))),
+            id="finished-final-round-unscored",
+        ),
         # Every card exactly once.
         pytest.param(dealt_state(undealt=DECK[8:]), id="card-missing"),
         pytest.param(dealt_state(undealt=DECK[6:]), id="card-twice"),
@@ -340,6 +420,28 @@ def test_any_chosen_suit_is_valid_after_a_wizard(suit: Suit) -> None:
             play_state(hands=((1, 4), (2, 5), (0, 3)), current_trick=None),
             id="play-no-current-trick",
         ),
+        pytest.param(
+            last_trick_state(
+                hands=((), (), ()),
+                trick_history=(Trick(leader=2, cards=(0, 1, 2)), Trick(leader=1, cards=(5, 3, 4))),
+                tricks_won=(0, 2, 0),
+            ),
+            id="play-every-trick-played",
+        ),
+        # FINISHED.
+        pytest.param(finished_early_state(), id="finished-before-final-round"),
+        pytest.param(finished_state(bids=(10, 5, None)), id="finished-bid-missing"),
+        pytest.param(
+            finished_state(current_trick=Trick(leader=0, cards=())), id="finished-trick-open"
+        ),
+        pytest.param(
+            finished_state(
+                hands=((57,), (58,), (59,)),
+                trick_history=FINAL_TRICKS[:19],
+                tricks_won=(10, 5, 4),
+            ),
+            id="finished-trick-unplayed",
+        ),
     ],
 )
 def test_broken_states_are_rejected(state: GameState) -> None:
@@ -360,6 +462,7 @@ PUBLIC_FIELDS = (
     "trick_history",
     "tricks_won",
     "scores",
+    "round_scores",
     "to_act",
 )
 
@@ -459,23 +562,36 @@ def test_information_state_is_frozen_and_hashable() -> None:
 @given(valid_players, seeds)
 def test_information_state_uses_tuples(players: int, seed: int) -> None:
     info = information_state(new_game(players, seed), 0)
-    for field in (info.hand, info.bids, info.trick_history, info.tricks_won, info.scores):
+    for field in (
+        info.hand,
+        info.bids,
+        info.trick_history,
+        info.tricks_won,
+        info.scores,
+        info.round_scores,
+    ):
         assert isinstance(field, tuple)
+
+
+def round_score_rows(players: int, round_number: int) -> st.SearchStrategy[list[list[int]]]:
+    """Draw arbitrary points for every round before round_number, one row per round."""
+    row = st.lists(st.integers(-200, 200), min_size=players, max_size=players)
+    return st.lists(row, min_size=round_number - 1, max_size=round_number - 1)
 
 
 @st.composite
 def round_starts(draw: st.DrawFn) -> GameState:
-    """Draw the start of any round of any game, with arbitrary earlier scores."""
+    """Draw the start of any round of any game, with arbitrary earlier round scores."""
     players = draw(valid_players)
     round_number = draw(st.integers(1, num_rounds(players)))
-    scores = draw(st.lists(st.integers(-500, 500), min_size=players, max_size=players))
-    return start_round(players, draw(seeds), round_number, tuple(scores))
+    rows = draw(round_score_rows(players, round_number))
+    return start_round(players, draw(seeds), round_number, rows)
 
 
 # --------------------------------------------------------------- start_round
 @given(valid_players, seeds)
 def test_start_round_one_matches_new_game(players: int, seed: int) -> None:
-    assert start_round(players, seed, 1, (0,) * players) == new_game(players, seed)
+    assert start_round(players, seed, 1, ()) == new_game(players, seed)
 
 
 @given(round_starts())
@@ -487,7 +603,8 @@ def test_start_round_is_valid(state: GameState) -> None:
 def test_start_round_is_valid_in_every_round(players: int) -> None:
     for round_number in range(1, num_rounds(players) + 1):
         for seed in range(5):
-            validate_state(start_round(players, seed, round_number, (0,) * players))
+            zeros = zero_history(players, round_number)
+            validate_state(start_round(players, seed, round_number, zeros))
 
 
 @given(round_starts())
@@ -502,10 +619,24 @@ def test_start_round_deals_a_fresh_round(state: GameState) -> None:
 
 
 @given(valid_players, seeds, st.data())
-def test_start_round_carries_the_scores(players: int, seed: int, data: st.DataObject) -> None:
-    scores = tuple(data.draw(st.lists(st.integers(-500, 500), min_size=players, max_size=players)))
+def test_start_round_carries_the_round_scores_and_totals_them(
+    players: int, seed: int, data: st.DataObject
+) -> None:
     round_number = data.draw(st.integers(1, num_rounds(players)))
-    assert start_round(players, seed, round_number, scores).scores == scores
+    rows = data.draw(round_score_rows(players, round_number))
+    state = start_round(players, seed, round_number, rows)
+    assert state.round_scores == tuple(tuple(row) for row in rows)
+    assert state.scores == totals(rows, players)
+
+
+def test_start_round_stores_round_scores_as_tuples() -> None:
+    rows = [[20, -10, 30, 20], [-10, 30, 20, -20]]
+    state = start_round(4, 0, 3, rows)
+    assert state.round_scores == ((20, -10, 30, 20), (-10, 30, 20, -20))
+    assert all(isinstance(row, tuple) for row in state.round_scores)
+    rows[0][0] = 999
+    assert state.round_scores[0][0] == 20
+    assert state.scores == (10, 20, 50, 0)
 
 
 @given(round_starts())
@@ -524,7 +655,8 @@ def test_start_round_phase_follows_the_turned_up_card(state: GameState) -> None:
 @pytest.mark.parametrize("players", PLAYER_COUNTS)
 def test_final_round_turns_up_nothing_and_has_no_trump(players: int) -> None:
     for seed in range(10):
-        state = start_round(players, seed, num_rounds(players), (0,) * players)
+        final = num_rounds(players)
+        state = start_round(players, seed, final, zero_history(players, final))
         assert state.turned_up is None
         assert state.undealt == ()
         assert state.trump is None
@@ -534,7 +666,7 @@ def test_final_round_turns_up_nothing_and_has_no_trump(players: int) -> None:
 @pytest.mark.parametrize("players", PLAYER_COUNTS)
 def test_rounds_can_start_in_either_phase(players: int) -> None:
     round_number = 2
-    zeros = (0,) * players
+    zeros = zero_history(players, round_number)
     phases = {start_round(players, seed, round_number, zeros).phase for seed in range(2000)}
     assert phases == {Phase.CHOOSE_TRUMP, Phase.BID}
 
@@ -542,8 +674,9 @@ def test_rounds_can_start_in_either_phase(players: int) -> None:
 @given(valid_players, seeds, st.data())
 def test_deal_depends_only_on_seed_and_round(players: int, seed: int, data: st.DataObject) -> None:
     round_number = data.draw(st.integers(1, num_rounds(players)))
-    first = start_round(players, seed, round_number, (0,) * players)
-    second = start_round(players, seed, round_number, (100,) * players)
+    first = start_round(players, seed, round_number, zero_history(players, round_number))
+    rows = data.draw(round_score_rows(players, round_number))
+    second = start_round(players, seed, round_number, rows)
     assert first.hands == second.hands
     assert first.undealt == second.undealt
     assert first.turned_up == second.turned_up
@@ -551,32 +684,57 @@ def test_deal_depends_only_on_seed_and_round(players: int, seed: int, data: st.D
 
 @pytest.mark.parametrize("players", PLAYER_COUNTS)
 def test_rounds_of_one_game_are_dealt_differently(players: int) -> None:
-    zeros = (0,) * players
-    deals = {start_round(players, 7, r, zeros).undealt for r in range(1, num_rounds(players))}
+    deals = {
+        start_round(players, 7, r, zero_history(players, r)).undealt
+        for r in range(1, num_rounds(players))
+    }
     assert len(deals) == num_rounds(players) - 1
 
 
 def test_start_round_ignores_the_global_random_state() -> None:
     random.seed(1)
-    first = start_round(4, 123, 5, (0,) * 4)
+    first = start_round(4, 123, 5, zero_history(4, 5))
     random.seed(2)
-    second = start_round(4, 123, 5, (0,) * 4)
+    second = start_round(4, 123, 5, zero_history(4, 5))
     assert first == second
 
 
 @pytest.mark.parametrize("players", [-1, 0, 2, 7])
 def test_start_round_rejects_bad_player_count(players: int) -> None:
     with pytest.raises(ValueError, match="player"):
-        start_round(players, 0, 1, (0,) * max(players, 0))
+        start_round(players, 0, 1, ())
 
 
 @pytest.mark.parametrize("round_number", [-1, 0, num_rounds(4) + 1])
 def test_start_round_rejects_bad_round(round_number: int) -> None:
     with pytest.raises(ValueError, match="round"):
-        start_round(4, 0, round_number, (0,) * 4)
+        start_round(4, 0, round_number, ())
 
 
-@pytest.mark.parametrize("scores", [(), (0, 0, 0), (0, 0, 0, 0, 0)])
-def test_start_round_rejects_scores_not_one_per_seat(scores: tuple[int, ...]) -> None:
-    with pytest.raises(ValueError, match="scores"):
-        start_round(4, 0, 1, scores)
+@pytest.mark.parametrize(
+    ("round_number", "rows"),
+    [
+        pytest.param(1, 1, id="round-1-with-a-row"),
+        pytest.param(3, 0, id="round-3-with-no-rows"),
+        pytest.param(3, 1, id="round-3-with-1-row"),
+        pytest.param(3, 3, id="round-3-with-3-rows"),
+    ],
+)
+def test_start_round_rejects_a_row_count_not_one_per_earlier_round(
+    round_number: int, rows: int
+) -> None:
+    with pytest.raises(ValueError, match="round_scores"):
+        start_round(4, 0, round_number, ((0, 0, 0, 0),) * rows)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        pytest.param((), id="empty"),
+        pytest.param((20, -10, 30), id="short"),
+        pytest.param((20, -10, 30, 20, 20), id="long"),
+    ],
+)
+def test_start_round_rejects_a_row_not_one_per_seat(row: tuple[int, ...]) -> None:
+    with pytest.raises(ValueError, match="round_scores"):
+        start_round(4, 0, 3, ((20, -10, 30, 20), row))

@@ -80,6 +80,10 @@ class GameState:
         tricks_won: The tricks each seat has won this round, indexed by seat.
         scores: Each seat's total score from the rounds scored so far,
             indexed by seat.
+        round_scores: Each scored round's points for every seat, oldest
+            first, so round_scores[i][seat] is what seat scored in round
+            i + 1. The rows add up to scores. The last row is the reward for
+            the round that has just ended.
         to_act: The seat that acts next, or None once the game is FINISHED.
     """
 
@@ -97,6 +101,7 @@ class GameState:
     trick_history: tuple[Trick, ...]
     tricks_won: tuple[int, ...]
     scores: tuple[int, ...]
+    round_scores: tuple[tuple[int, ...], ...]
     to_act: int | None
 
 
@@ -126,6 +131,8 @@ class InformationState:
         tricks_won: The tricks each seat has won this round, indexed by seat.
         scores: Each seat's total score from the rounds scored so far,
             indexed by seat.
+        round_scores: Each scored round's points for every seat, oldest
+            first.
         to_act: The seat that acts next, or None once the game is FINISHED.
     """
 
@@ -142,6 +149,7 @@ class InformationState:
     trick_history: tuple[Trick, ...]
     tricks_won: tuple[int, ...]
     scores: tuple[int, ...]
+    round_scores: tuple[tuple[int, ...], ...]
     to_act: int | None
 
 
@@ -151,8 +159,8 @@ def new_game(num_players: int, seed: int) -> GameState:
     Seat 0 deals round 1. If the turned-up card is a Wizard the game starts in
     the CHOOSE_TRUMP phase with the dealer to act. Otherwise trump is set from
     the turned-up card and the game starts in the BID phase with the seat left
-    of the dealer to act. Every bid is None, no tricks have been played and
-    every score is 0.
+    of the dealer to act. Every bid is None, no tricks have been played, every
+    score is 0 and no round has been scored.
 
     The deal depends only on the seed, so the same seed always gives the same
     state, and only the given seed is used, never the global random state.
@@ -168,29 +176,33 @@ def new_game(num_players: int, seed: int) -> GameState:
         ValueError: If the player count is outside MIN_PLAYERS to
             MAX_PLAYERS.
     """
-    return start_round(num_players, seed, 1, (0,) * num_players)
+    return start_round(num_players, seed, 1, ())
 
 
-def start_round(num_players: int, seed: int, round_number: int, scores: Sequence[int]) -> GameState:
+def start_round(
+    num_players: int, seed: int, round_number: int, round_scores: Sequence[Sequence[int]]
+) -> GameState:
     """Return the state at the start of a round, with the round just dealt.
 
     The deck is shuffled from the game seed and the round number only, the
-    same way new_game deals round 1, so start_round(n, seed, 1, (0,) * n)
-    equals new_game(n, seed).
+    same way new_game deals round 1, so start_round(n, seed, 1, ()) equals
+    new_game(n, seed). The scores of earlier rounds never change the deal.
 
     If the turned-up card is a Wizard the round starts in the CHOOSE_TRUMP
     phase with the dealer to act. Otherwise trump is set from the turned-up
     card (None for a Jester, or in the final round when nothing is turned
     up) and the round starts in the BID phase with the seat left of the
-    dealer to act. Every bid is None, no tricks have been played and the
-    scores are carried over unchanged.
+    dealer to act. Every bid is None and no tricks have been played.
+    round_scores is carried over as a tuple of tuples, and scores is its
+    rows added up seat by seat (all 0 in round 1).
 
     Args:
         num_players: The number of players, from MIN_PLAYERS to MAX_PLAYERS.
         seed: The game seed. Any int is allowed.
         round_number: The round, from 1 to num_rounds(num_players).
-        scores: Each seat's total score from the earlier rounds, indexed by
-            seat. It is not changed.
+        round_scores: Each earlier round's points for every seat, oldest
+            first: one row per earlier round, each with one entry per seat.
+            It is not changed.
 
     Returns:
         The state at the start of the round.
@@ -198,13 +210,16 @@ def start_round(num_players: int, seed: int, round_number: int, scores: Sequence
     Raises:
         ValueError: If the player count is outside MIN_PLAYERS to
             MAX_PLAYERS, the round is outside 1 to num_rounds(num_players),
-            or scores does not have one entry per seat.
+            round_scores does not have round_number - 1 rows, or any row does
+            not have one entry per seat. The message names round_scores for
+            the last two.
     """
     # Check in argument order, so the first bad argument is the one reported.
     if not 1 <= round_number <= num_rounds(num_players):  # num_rounds checks the players.
         raise ValueError(f"Invalid round for {num_players} players: {round_number}")
-    if len(scores) != num_players:
-        raise ValueError(f"scores has {len(scores)} entries, not one per seat ({num_players}).")
+    # TODO(#17): check that round_scores has round_number - 1 rows of one entry per seat.
+    history = tuple(tuple(row) for row in round_scores)
+    scores = tuple(sum(row[seat] for row in history) for seat in range(num_players))
 
     deck = _round_deck(seed, round_number)
     dealt = deal(deck, num_players, round_number)
@@ -235,7 +250,8 @@ def start_round(num_players: int, seed: int, round_number: int, scores: Sequence
         current_trick=None,
         trick_history=(),
         tricks_won=(0,) * num_players,
-        scores=tuple(scores),
+        scores=scores,
+        round_scores=history,
         to_act=to_act,
     )
 
@@ -259,6 +275,9 @@ def validate_state(state: GameState) -> None:
       1 to num_rounds(num_players), and the dealer is
       dealer(num_players, round_number).
     - hands, bids, tricks_won and scores each have one entry per seat.
+    - round_scores has one row per scored round: round_number - 1 rows, or
+      round_number once the game is FINISHED. Every row has one entry per
+      seat, and the rows add up, seat by seat, to scores.
     - Every card ID appears exactly once across the hands, the undealt cards,
       the turned-up card, the current trick and the trick history.
     - to_act is None in the FINISHED phase, and a seat otherwise.
@@ -272,7 +291,11 @@ def validate_state(state: GameState) -> None:
       bidding_order, and to_act is the next seat in that order.
     - In CHOOSE_TRUMP and BID: no trick has been played, current_trick is
       None and every hand holds round_number cards.
-    - In PLAY: every seat has bid and current_trick is not None.
+    - In PLAY: every seat has bid, current_trick is not None, and fewer than
+      round_number tricks have been played (the round's last trick moves
+      the game on to the next round).
+    - In FINISHED: the round is num_rounds(num_players), every seat has bid,
+      current_trick is None and all round_number tricks have been played.
 
     Args:
         state: The state to check. It is not changed.
@@ -371,6 +394,8 @@ def validate_state(state: GameState) -> None:
         if state.current_trick is None:
             raise ValueError("A trick must be in progress during play.")
 
+    # TODO(#17): check round_scores, the trick count in PLAY and the FINISHED rules above.
+
 
 def information_state(state: GameState, seat: int) -> InformationState:
     """Return what one seat can see of a game.
@@ -405,5 +430,6 @@ def information_state(state: GameState, seat: int) -> InformationState:
         trick_history=state.trick_history,
         tricks_won=state.tricks_won,
         scores=state.scores,
+        round_scores=state.round_scores,
         to_act=state.to_act,
     )

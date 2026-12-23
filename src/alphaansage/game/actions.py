@@ -20,10 +20,12 @@ copy is played makes no difference. The action mask, not this encoding,
 removes the duplicates by allowing only the lowest-ID copy in the hand.
 
 This module also holds the step API: legal_actions gives the actions the seat
-to act may take, and apply returns the state after one is taken. apply never
+to act may take, apply returns the state after one is taken, is_terminal says
+whether the game is over and returns gives the final scores. apply never
 changes the state it is given, and every state it returns passes
-validate_state. The rules themselves live in bidding, dealing and tricks;
-these functions only apply them to a GameState. A round starts like this:
+validate_state. The rules themselves live in bidding, dealing, tricks and
+scoring; these functions only apply them to a GameState. A round goes like
+this:
 
     ============  ==============================================
     Phase         Transition
@@ -36,11 +38,16 @@ these functions only apply them to a GameState. A round starts like this:
                   hand to the current trick, and the seat to the
                   left acts; the trick's last card credits the
                   winner, moves the trick to trick_history and
-                  opens an empty trick that the winner leads
+                  opens an empty trick that the winner leads; the
+                  round's last trick also ends the round
     ============  ==============================================
 
-After the round's last trick every hand is empty and no action is legal:
-scoring the round and dealing the next one are not handled yet.
+Ending a round scores it, and the same apply call then deals the next round
+from the game seed and the round number, with the dealer one seat to the
+left. Ending the final round finishes the game instead. Because each deal
+depends on nothing but (seed, round number), how earlier rounds were played
+never changes a later deal, which is what makes duplicate-deal matches
+possible.
 """
 
 import dataclasses
@@ -149,9 +156,8 @@ def legal_actions(state: GameState) -> tuple[Action, ...]:
     - PLAY: a PlayCard for every card the seat to act may play to the
       current trick, as tricks.legal_plays decides. Every copy of a Wizard
       or Jester in the hand is listed; the action mask, not this function,
-      removes the duplicates. Once every trick of the round has been played
-      the hands are empty and there are no actions.
-    - FINISHED: no actions.
+      removes the duplicates.
+    - FINISHED: no actions. This is the only phase with none.
 
     Args:
         state: The current state. It is not changed.
@@ -185,12 +191,23 @@ def apply(state: GameState, action: Action) -> GameState:
       acts. If that was the trick's last card, tricks.trick_winner decides
       the winner, the trick moves to the end of trick_history, the winner's
       tricks_won goes up by 1, and current_trick becomes an empty trick led
-      by the winner, who acts. After the round's last trick this leaves
-      every hand empty, so legal_actions gives no actions.
+      by the winner, who acts.
+    - PlayCard that completes the round's last trick ends the round. The
+      trick is credited as above, then each seat scores
+      scoring.round_score(bid, tricks won) and that row of points is
+      appended to round_scores. Before the final round, the result is the
+      start of the next round, exactly
+      state.start_round(num_players, seed, round_number + 1, round_scores)
+      with the new row included: the dealer moves one seat to the left,
+      and the deal depends only on the seed and the new round number.
+      After the final round, the result is the FINISHED state instead:
+      round_scores and scores include the new row, current_trick and to_act
+      are None, and the round's bids, tricks, trick_history, hands (now
+      empty) and cards are kept as they were after the last trick.
 
     Nothing else changes: the fields an action does not name above (such
-    as the turned-up card, the undealt cards and the scores) are carried
-    over.
+    as the turned-up card, the undealt cards and the scores, until a round
+    ends) are carried over.
 
     Args:
         state: The current state. It is not changed.
@@ -235,6 +252,43 @@ def apply(state: GameState, action: Action) -> GameState:
             return _play_card(state, card)
 
 
+def is_terminal(state: GameState) -> bool:
+    """Return True if the game is over.
+
+    The game is over only once the final round has been scored, which puts
+    it in the FINISHED phase. A round that has just ended is never terminal
+    before the final round: apply deals the next round straight away.
+
+    Args:
+        state: The current state. It is not changed.
+
+    Returns:
+        True in the FINISHED phase, otherwise False.
+    """
+    raise NotImplementedError
+
+
+def returns(state: GameState) -> tuple[int, ...]:
+    """Return each seat's final score.
+
+    This is the sum of the seat's points over every round, the same as
+    state.scores once the game is over. For the points of each round, which
+    serve as the per-round reward, see state.round_scores.
+
+    Args:
+        state: A finished game. It is not changed.
+
+    Returns:
+        Each seat's final score, indexed by seat.
+
+    Raises:
+        ValueError: If the game is not over yet, that is, if
+            is_terminal(state) is False. The message says the game is not
+            finished.
+    """
+    raise NotImplementedError
+
+
 def _legal_card_plays(state: GameState) -> tuple[PlayCard, ...]:
     """Return the PlayCard actions legal in a PLAY state; see legal_actions."""
     # Someone always acts, and a trick is always in progress, in the PLAY phase.
@@ -266,6 +320,8 @@ def _play_card(state: GameState, card: int) -> GameState:
     winner = trick_winner(trick.cards, trick.leader, state.trump)
     tricks_won = list(state.tricks_won)
     tricks_won[winner] += 1
+    # TODO(#17): after the round's last trick, score the round and deal the
+    # next one, or finish the game after the final round; see apply.
     return dataclasses.replace(
         state,
         hands=tuple(hands),
