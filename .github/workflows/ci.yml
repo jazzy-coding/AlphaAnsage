@@ -57,4 +57,6 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
       - name: Run tests
+        env:
+          HYPOTHESIS_PROFILE: ci
         run: uv run pytest --cov --cov-report=term-missing
