@@ -31,7 +31,9 @@ uv run pytest --cov        # run tests with coverage
 uv run ruff check .        # lint  (add --fix to auto-fix)
 uv run ruff format .       # format
 uv run mypy                # type check
+uv run python -m alphaansage.benchmark  # games per second (about a minute)
 ```
 
+Recorded benchmark results are in [docs/benchmarks.md](docs/benchmarks.md).
 Add dependencies with `uv add <pkg>` (or `uv add --dev <pkg>` for dev-only tools).
 CI (GitHub Actions) runs lint, format check, type check and tests on every push to `main` and on pull requests.
