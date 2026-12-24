@@ -66,4 +66,4 @@ jobs:
       - name: Coverage gate (game rules and engine at 100%)
         run: >-
           uv run coverage report --fail-under=100 --no-skip-covered
-          --include="*/game/cards.py,*/game/rounds.py,*/game/dealing.py,*/game/bidding.py,*/game/tricks.py,*/game/scoring.py,*/game/state.py,*/game/actions.py"
+          --include="*/game/cards.py,*/game/rounds.py,*/game/dealing.py,*/game/bidding.py,*/game/tricks.py,*/game/scoring.py,*/game/state.py,*/game/actions.py,*/game/arrays.py"
