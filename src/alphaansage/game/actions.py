@@ -52,6 +52,7 @@ possible.
 
 import dataclasses
 from dataclasses import dataclass
+from typing import Literal, assert_type
 
 from alphaansage.game.bidding import bidding_order, legal_bids, next_bidder
 from alphaansage.game.cards import NUM_CARDS, Suit
@@ -122,8 +123,12 @@ def encode_action(action: Action) -> int:
             if not 0 <= tricks <= MAX_BID:
                 raise ValueError(f"Invalid bid: {tricks}")
             return BID_OFFSET + tricks
-        case ChooseTrump(suit):
-            return TRUMP_OFFSET + suit.value
+        case _:
+            # Only ChooseTrump is left. A wildcard, rather than a last case
+            # that names it, leaves coverage no impossible fall-through
+            # branch; assert_type has mypy prove nothing else can reach it.
+            assert_type(action, ChooseTrump)
+            return TRUMP_OFFSET + action.suit.value
 
 
 def decode_action(action_id: int) -> Action:
@@ -173,7 +178,8 @@ def legal_actions(state: GameState) -> tuple[Action, ...]:
             return tuple(PlaceBid(bid) for bid in legal_bids(state.num_players, state.round_number))
         case Phase.PLAY:
             return _legal_card_plays(state)
-        case Phase.FINISHED:
+        case _:  # Only FINISHED is left; see encode_action for why a wildcard.
+            assert_type(state.phase, Literal[Phase.FINISHED])
             return ()
 
 
@@ -249,8 +255,9 @@ def apply(state: GameState, action: Action) -> GameState:
                 current_trick=Trick(leader=lead, cards=()),
                 to_act=lead,
             )
-        case PlayCard(card):
-            return _play_card(state, card)
+        case _:  # Only PlayCard is left; see encode_action for why a wildcard.
+            assert_type(action, PlayCard)
+            return _play_card(state, action.card)
 
 
 def is_terminal(state: GameState) -> bool:

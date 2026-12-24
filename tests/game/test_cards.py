@@ -126,6 +126,23 @@ def test_parse_card_rejects_garbage(text: str) -> None:
         parse_card(text)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("R0", id="suit-rank-0"),
+        pytest.param("B14", id="suit-rank-above-13"),
+        pytest.param("Y99", id="suit-rank-far-above-13"),
+        pytest.param("W0", id="wizard-0"),
+        pytest.param("W5", id="wizard-5"),
+        pytest.param("J0", id="jester-0"),
+        pytest.param("J5", id="jester-5"),
+    ],
+)
+def test_parse_card_rejects_numbers_out_of_range(text: str) -> None:
+    with pytest.raises(ValueError, match="Not a valid card string"):
+        parse_card(text)
+
+
 @given(st.text())
 def test_parse_card_returns_a_deck_card_or_raises(text: str) -> None:
     try:
