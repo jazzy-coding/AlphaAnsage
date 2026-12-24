@@ -3,8 +3,11 @@
 Random full games per second, measured with:
 
 ```sh
-uv run python -m alphaansage.benchmark
+uv run python -m alphaansage.benchmark                              # reference engine
+uv run python -m alphaansage.benchmark --engine fast --games 5000   # fast engine
 ```
+
+The fast engine needs a larger batch, as it plays the default one too quickly to time well.
 
 Every batch is the same fixed set of seeded games, so results are comparable between engine versions on the same machine.
 In the runs with several processes, each process plays the whole batch at the same time, and the figure is for all of them together.

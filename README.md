@@ -31,8 +31,10 @@ uv run pytest --cov        # run tests with coverage
 uv run ruff check .        # lint  (add --fix to auto-fix)
 uv run ruff format .       # format
 uv run mypy                # type check
-uv run python -m alphaansage.benchmark  # games per second (about a minute)
+uv run python -m alphaansage.benchmark  # games per second (about a minute; --engine fast for the fast engine)
 ```
+
+Coverage cannot see inside the compiled fast engine. To measure it, run its tests uncompiled by setting the environment variable `NUMBA_DISABLE_JIT=1`, as CI does.
 
 Recorded benchmark results are in [docs/benchmarks.md](docs/benchmarks.md).
 Add dependencies with `uv add <pkg>` (or `uv add --dev <pkg>` for dev-only tools).
