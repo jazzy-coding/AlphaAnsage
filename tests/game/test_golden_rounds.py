@@ -3,9 +3,10 @@
 Each case fixes every hand, the turned-up card, the bids and every card
 played, together with the results worked out by hand: who wins each trick
 and what each seat scores. The test builds the start of the round, plays it
-through apply and checks the engine reaches the same results. These tests pin
+through the engine and checks it reaches the same results. These tests pin
 the engine to known answers, where the property tests only check that it is
-consistent with itself.
+consistent with itself. Every round is played in the reference engine and in
+the fast engine.
 
 The rulebook has no worked examples to copy, so every case here was worked
 out by hand. They cover the cases most easily got wrong: a Wizard led, a
@@ -33,16 +34,20 @@ from dataclasses import dataclass
 import pytest
 
 from alphaansage.game.actions import (
+    Action,
     ChooseTrump,
     PlaceBid,
     PlayCard,
     apply,
+    encode_action,
     is_terminal,
     returns,
 )
+from alphaansage.game.arrays import from_game_states, to_game_state
 from alphaansage.game.bidding import Bid, bidding_order
 from alphaansage.game.cards import DECK, Suit, is_wizard, parse_card
 from alphaansage.game.dealing import trump_suit
+from alphaansage.game.fast import step
 from alphaansage.game.rounds import dealer, first_player, num_rounds
 from alphaansage.game.state import GameState, Phase, Trick, validate_state
 from alphaansage.game.tricks import trick_winner
@@ -270,25 +275,66 @@ def start_state(case: GoldenRound) -> GameState:
     )
 
 
-def play_to_last_card(case: GoldenRound) -> tuple[GameState, PlayCard]:
+class ReferenceGame:
+    """A game played by the reference engine."""
+
+    def __init__(self, state: GameState) -> None:
+        self._state = state
+
+    def state(self) -> GameState:
+        """Return the current state."""
+        return self._state
+
+    def take(self, action: Action) -> GameState:
+        """Take an action and return the new state."""
+        self._state = apply(self._state, action)
+        return self._state
+
+
+class FastGame:
+    """A game played by the fast engine, in the same arrays from start to end."""
+
+    def __init__(self, state: GameState) -> None:
+        self._arrays = from_game_states([state])
+
+    def state(self) -> GameState:
+        """Return the current state."""
+        return to_game_state(self._arrays, 0)
+
+    def take(self, action: Action) -> GameState:
+        """Take an action and return the new state."""
+        step(self._arrays, 0, encode_action(action))
+        return self.state()
+
+
+type Game = ReferenceGame | FastGame
+
+
+def play_to_last_card(case: GoldenRound, game: Game) -> PlayCard:
     """Play a case's round up to its last card, checking every step on the way.
 
+    Args:
+        case: The case.
+        game: A game at the case's start state. It is left just before the
+            round's last card.
+
     Returns:
-        The state before the round's last card, and that card.
+        The round's last card.
     """
     n, r = case.num_players, case.round_number
-    state = start_state(case)
+    state = game.state()
+    assert state == start_state(case)
 
     if state.phase == Phase.CHOOSE_TRUMP:
         assert case.trump is not None, "a Wizard is turned up, so the case must choose trump"
         assert state.to_act == state.dealer
-        state = apply(state, ChooseTrump(case.trump))
+        state = game.take(ChooseTrump(case.trump))
     assert state.phase == Phase.BID
     assert state.trump == case.trump
 
     for seat in bidding_order(n, r):
         assert state.to_act == seat
-        state = apply(state, PlaceBid(case.bids[seat]))
+        state = game.take(PlaceBid(case.bids[seat]))
     assert state.phase == Phase.PLAY
 
     leader = first_player(n, r)
@@ -300,10 +346,11 @@ def play_to_last_card(case: GoldenRound) -> tuple[GameState, PlayCard]:
             for bad in refused:
                 assert bad in state.hands[state.to_act], f"{trick}: the refused card is not held"
                 with pytest.raises(ValueError, match="not legal"):
-                    apply(state, PlayCard(bad))
+                    game.take(PlayCard(bad))
+                assert game.state() == state
             if number == r - 1 and position == n - 1:
-                return state, PlayCard(card)
-            state = apply(state, PlayCard(card))
+                return PlayCard(card)
+            state = game.take(PlayCard(card))
             validate_state(state)
 
         won[winner] += 1
@@ -328,9 +375,12 @@ def test_case_is_well_formed(case: GoldenRound) -> None:
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
-def test_round_plays_out_as_worked_out(case: GoldenRound) -> None:
-    before_last, last_card = play_to_last_card(case)
-    after = apply(before_last, last_card)
+@pytest.mark.parametrize("engine", [ReferenceGame, FastGame])
+def test_round_plays_out_as_worked_out(
+    case: GoldenRound, engine: type[ReferenceGame] | type[FastGame]
+) -> None:
+    game = engine(start_state(case))
+    after = game.take(play_to_last_card(case, game))
     validate_state(after)
 
     assert after.round_scores == (*earlier_scores(case), case.points)
