@@ -2,12 +2,14 @@
 
 Run it as a script, on an otherwise idle machine:
 
-    uv run python -m alphaansage.benchmark
+    uv run python -m alphaansage.benchmark                  # reference engine
+    uv run python -m alphaansage.benchmark --engine fast --games 5000
 
-For every player count it times random_playout on one core, then on all
+For every player count it times random games on one core, then on all
 cores at once. The work is fixed, not the time: a batch is always the games
 with seeds 0 to games - 1, so two runs, or two versions of the engine, play
-exactly the same games. On several cores every worker process plays that
+exactly the same games. (The two engines deal the same cards for a seed, but
+choose different random moves.) On several cores every worker process plays that
 same batch, so perfect scaling would give workers times the one-core speed.
 
 Each batch is timed several times. The median is the headline figure, and
@@ -30,6 +32,7 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter
 
+from alphaansage.game.fast import new_games, random_playouts
 from alphaansage.game.playout import random_playout
 from alphaansage.game.rounds import MAX_PLAYERS, MIN_PLAYERS
 
@@ -77,8 +80,16 @@ def play_batch(num_players: int, games: int) -> None:
         random_playout(num_players, seed)
 
 
+def play_fast_batch(num_players: int, games: int) -> None:
+    """Play random games with seeds 0 to games - 1 on the fast engine.
+
+    The first call in a process also compiles the engine, which takes seconds.
+    """
+    random_playouts(new_games(num_players, range(games)), 0)
+
+
 @contextmanager
-def worker_pool(workers: int) -> Iterator[Batch]:
+def worker_pool(workers: int, play: Batch = play_batch) -> Iterator[Batch]:
     """Start worker processes, and give a function that runs a batch on all of them.
 
     The function makes every worker play the whole batch, all at the same
@@ -88,6 +99,8 @@ def worker_pool(workers: int) -> Iterator[Batch]:
 
     Args:
         workers: The number of processes, at least 1.
+        play: Plays the batch. It must be a module-level function, so that it
+            can be sent to the workers.
     """
     # Spawned workers behave the same on every platform.
     context = multiprocessing.get_context("spawn")
@@ -106,7 +119,7 @@ def worker_pool(workers: int) -> Iterator[Batch]:
                 future.result()
 
         run_on_all(_do_nothing, 0, 0)  # Starts every worker.
-        yield partial(run_on_all, play_batch)
+        yield partial(run_on_all, play)
 
 
 def measure(
@@ -125,7 +138,8 @@ def measure(
         games: The games each worker plays per repeat.
         repeats: The number of timed runs.
         workers: How many processes run uses. It is only recorded.
-        run: Plays the batch: play_batch, or what worker_pool gives.
+        run: Plays the batch: play_batch, play_fast_batch, or what
+            worker_pool gives.
         clock: Returns the current time in seconds.
 
     Returns:
@@ -187,6 +201,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Options:
 
+    - --engine: the engine to measure, reference (the default) or fast.
     - --games: games per batch (default DEFAULT_GAMES).
     - --repeats: timed repeats of each batch (default DEFAULT_REPEATS).
     - --workers: processes in the all-core runs (default: one per logical
@@ -214,6 +229,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="python -m alphaansage.benchmark",
         description="Measure how many random full games the engine plays per second.",
     )
+    engines: dict[str, Batch] = {"reference": play_batch, "fast": play_fast_batch}
+    parser.add_argument(
+        "--engine",
+        choices=engines,
+        default="reference",
+        help="the engine to measure (default reference)",
+    )
     parser.add_argument(
         "--games",
         type=_positive_int,
@@ -233,17 +255,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         help=f"processes in the all-core runs (default {default_workers}, one per logical CPU)",
     )
     args = parser.parse_args(argv)
+    play = engines[args.engine]
     games, repeats, workers = args.games, args.repeats, args.workers
 
     print(f"CPU: {cpu_model()} ({cpus} logical CPUs)")
     print(f"Python: {platform.python_implementation()} {platform.python_version()}")
+    print(f"Engine: {args.engine}")
     print(f"Batch: {games} games per process, {repeats} repeats")
     print(flush=True)
 
     # All one-core runs come first, while no worker processes exist.
     player_counts = range(MIN_PLAYERS, MAX_PLAYERS + 1)
-    one_core = [measure(players, games, repeats) for players in player_counts]
-    with worker_pool(workers) as run:
+    one_core = [measure(players, games, repeats, run=play) for players in player_counts]
+    with worker_pool(workers, play) as run:
         all_cores = [
             measure(players, games, repeats, workers=workers, run=run) for players in player_counts
         ]

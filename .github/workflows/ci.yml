@@ -60,10 +60,17 @@ jobs:
         env:
           HYPOTHESIS_PROFILE: ci
         run: uv run pytest --cov --cov-report=term-missing
+      # Coverage cannot see inside compiled code, so the fast engine's tests
+      # run again as plain Python, adding to the coverage of the first run.
+      - name: Run fast engine tests without the JIT
+        env:
+          HYPOTHESIS_PROFILE: ci
+          NUMBA_DISABLE_JIT: "1"
+        run: uv run pytest tests/game/test_fast.py --cov --cov-append --cov-report=
       # Phase 1 gate: the game rules and engine must keep 100% branch
       # coverage. Fill a gap with a real test, not a `pragma: no cover`.
       # playout.py (a test and benchmark helper) is deliberately left out.
       - name: Coverage gate (game rules and engine at 100%)
         run: >-
           uv run coverage report --fail-under=100 --no-skip-covered
-          --include="*/game/cards.py,*/game/rounds.py,*/game/dealing.py,*/game/bidding.py,*/game/tricks.py,*/game/scoring.py,*/game/state.py,*/game/actions.py,*/game/arrays.py"
+          --include="*/game/cards.py,*/game/rounds.py,*/game/dealing.py,*/game/bidding.py,*/game/tricks.py,*/game/scoring.py,*/game/state.py,*/game/actions.py,*/game/arrays.py,*/game/fast.py"
