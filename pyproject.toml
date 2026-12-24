@@ -9,6 +9,9 @@ authors = [{ name = "Jasper Wilson" }]
 requires-python = ">=3.12"
 dependencies = []
 
+[project.scripts]
+alphaansage = "alphaansage.cli:main"
+
 [dependency-groups]
 dev = [
     "hypothesis>=6.100",
