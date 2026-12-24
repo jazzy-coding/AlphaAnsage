@@ -24,11 +24,39 @@ seat), then the bid ("-" if not made yet) right-aligned in 3, tricks won in
 3, won in 5, points in 8 and total in 7.
 """
 
+import argparse
+import random
 from collections.abc import Callable, Sequence
 
-from alphaansage.game.actions import Action
-from alphaansage.game.cards import Suit
-from alphaansage.game.state import InformationState, Phase, Trick
+from alphaansage.game.actions import (
+    Action,
+    ChooseTrump,
+    PlaceBid,
+    PlayCard,
+    apply,
+    is_terminal,
+    legal_actions,
+    returns,
+)
+from alphaansage.game.cards import (
+    Suit,
+    card_str,
+    is_jester,
+    is_wizard,
+    parse_card,
+    rank_of,
+    suit_of,
+)
+from alphaansage.game.rounds import MAX_PLAYERS, MIN_PLAYERS, num_rounds
+from alphaansage.game.state import (
+    GameState,
+    InformationState,
+    Phase,
+    Trick,
+    information_state,
+    new_game,
+)
+from alphaansage.game.tricks import trick_winner
 
 DEFAULT_PLAYERS: int = 4
 """The player count when --players is not given."""
@@ -38,6 +66,39 @@ type Reader = Callable[[str], str]
 
 type Writer = Callable[[str], None]
 """Show one block of text, like print."""
+
+_VERBS: dict[Phase, str] = {
+    Phase.CHOOSE_TRUMP: "choose trump",
+    Phase.BID: "bid",
+    Phase.PLAY: "play",
+}
+"""What the seat to act does in each phase, for the status line."""
+
+
+def _seat_label(seat: int, you: int) -> str:
+    """Return a table row's seat label: "2", or "1 (you)" for the player's seat."""
+    return f"{seat} (you)" if seat == you else str(seat)
+
+
+def _played_by(trick: Trick, num_players: int, you: int) -> str:
+    """Return a trick's cards with who played each, as "B3 (seat 0), W1 (you)"."""
+    played = []
+    for i, card in enumerate(trick.cards):
+        seat = (trick.leader + i) % num_players
+        who = "you" if seat == you else f"seat {seat}"
+        played.append(f"{card_str(card)} ({who})")
+    return ", ".join(played)
+
+
+def _hand_key(card: int) -> tuple[int, int]:
+    """Return a card's sort key for sorted_hand."""
+    if is_jester(card):
+        return (0, card)
+    if is_wizard(card):
+        return (len(Suit) + 1, card)
+    suit = suit_of(card)
+    assert suit is not None  # Only Wizards and Jesters have no suit.
+    return (suit.value + 1, rank_of(card))
 
 
 def sorted_hand(hand: Sequence[int]) -> tuple[int, ...]:
@@ -53,7 +114,7 @@ def sorted_hand(hand: Sequence[int]) -> tuple[int, ...]:
     Returns:
         The same cards, sorted.
     """
-    raise NotImplementedError
+    return tuple(sorted(hand, key=_hand_key))
 
 
 def render_table(info: InformationState) -> str:
@@ -88,7 +149,39 @@ def render_table(info: InformationState) -> str:
     Returns:
         The rendered table, with no trailing newline.
     """
-    raise NotImplementedError
+    n, you = info.num_players, info.seat
+    turned_up = "none" if info.turned_up is None else card_str(info.turned_up)
+    if info.phase == Phase.CHOOSE_TRUMP:
+        trump = "dealer to choose"
+    else:
+        trump = "none" if info.trump is None else info.trump.name.title()
+    out = [
+        f"Round {info.round_number} of {num_rounds(n)} | Dealer: seat {info.dealer}"
+        f" | Turned up: {turned_up} | Trump: {trump}",
+        "",
+        f"{'':2}{'Seat':<9}{'Bid':>3}{'Won':>5}{'Score':>7}",
+    ]
+    for seat in range(n):
+        marker = ">" if seat == info.to_act else ""
+        bid = info.bids[seat]
+        out.append(
+            f"{marker:2}{_seat_label(seat, you):<9}{'-' if bid is None else bid:>3}"
+            f"{info.tricks_won[seat]:>5}{info.scores[seat]:>7}"
+        )
+    out.append("")
+    if info.phase == Phase.PLAY:
+        assert info.current_trick is not None  # A trick is always in progress in PLAY.
+        played = _played_by(info.current_trick, n, you)
+        out.append(f"Trick: {played or 'no cards yet'}")
+    hand = " ".join(card_str(card) for card in sorted_hand(info.hand))
+    out.append(f"Your hand: {hand or 'empty'}")
+    if info.phase == Phase.FINISHED:
+        out.append("Game over.")
+    elif info.to_act == you:
+        out.append(f"Your turn to {_VERBS[info.phase]}.")
+    else:
+        out.append(f"Waiting for seat {info.to_act} to {_VERBS[info.phase]}.")
+    return "\n".join(out)
 
 
 def render_trick_result(trick: Trick, trump: Suit | None, num_players: int, you: int) -> str:
@@ -107,7 +200,9 @@ def render_trick_result(trick: Trick, trump: Suit | None, num_players: int, you:
     Returns:
         The line, with no trailing newline.
     """
-    raise NotImplementedError
+    winner = trick_winner(trick.cards, trick.leader, trump)
+    who = "You win" if winner == you else f"Seat {winner} wins"
+    return f"{who} the trick: {_played_by(trick, num_players, you)}"
 
 
 def render_round_summary(
@@ -135,7 +230,14 @@ def render_round_summary(
     Returns:
         The summary, with no trailing newline.
     """
-    raise NotImplementedError
+    out = [
+        f"Round {round_number} results",
+        f"{'':2}{'Seat':<9}{'Bid':>3}{'Won':>5}{'Points':>8}{'Total':>7}",
+    ]
+    for seat, row in enumerate(zip(bids, tricks_won, points, totals, strict=True)):
+        bid, won, scored, total = row
+        out.append(f"{'':2}{_seat_label(seat, you):<9}{bid:>3}{won:>5}{scored:>8}{total:>7}")
+    return "\n".join(out)
 
 
 def render_standings(scores: Sequence[int], you: int) -> str:
@@ -154,7 +256,12 @@ def render_standings(scores: Sequence[int], you: int) -> str:
     Returns:
         The standings, with no trailing newline.
     """
-    raise NotImplementedError
+    out = ["Final standings"]
+    for seat in sorted(range(len(scores)), key=lambda seat: (-scores[seat], seat)):
+        place = 1 + sum(score > scores[seat] for score in scores)
+        label = f"seat {seat} (you)" if seat == you else f"seat {seat}"
+        out.append(f"{place:>3}. {label:<12}{scores[seat]:>6}")
+    return "\n".join(out)
 
 
 def parse_action(text: str, phase: Phase) -> Action:
@@ -180,7 +287,21 @@ def parse_action(text: str, phase: Phase) -> Action:
         ValueError: If the text does not name an action of the phase's
             kind, or the phase is FINISHED.
     """
-    raise NotImplementedError
+    word = text.strip()
+    match phase:
+        case Phase.CHOOSE_TRUMP:
+            for suit in Suit:
+                if word.lower() in (suit.name.lower(), suit.name[0].lower()):
+                    return ChooseTrump(suit)
+            raise ValueError(f"Not a suit: {word!r}")
+        case Phase.BID:
+            if word.isascii() and word.isdigit():
+                return PlaceBid(int(word))
+            raise ValueError(f"Not a bid: {word!r}")
+        case Phase.PLAY:
+            return PlayCard(parse_card(word.upper()))
+        case _:
+            raise ValueError("No one acts once the game is in the FINISHED phase.")
 
 
 def prompt_action(
@@ -213,7 +334,33 @@ def prompt_action(
             turn.
         EOFError: Passed on from read, when the input runs out.
     """
-    raise NotImplementedError
+    if info.phase == Phase.FINISHED:
+        raise ValueError("No one acts once the game is in the FINISHED phase.")
+    if info.to_act != info.seat:
+        raise ValueError(f"It is seat {info.to_act}'s turn, not seat {info.seat}'s.")
+
+    match info.phase:
+        case Phase.CHOOSE_TRUMP:
+            prompt, kind = "Choose trump (red, blue, green, yellow): ", "suit"
+        case Phase.BID:
+            prompt, kind = f"Your bid (0-{info.round_number}): ", "bid"
+        case _:
+            playable = sorted_hand(
+                [action.card for action in legal if isinstance(action, PlayCard)]
+            )
+            prompt = f"Your card ({', '.join(card_str(card) for card in playable)}): "
+            kind = "card"
+
+    while True:
+        text = read(prompt)
+        try:
+            action = parse_action(text, info.phase)
+        except ValueError:
+            write(f"Not a valid {kind}: {text.strip()!r}.")
+            continue
+        if action in legal:
+            return action
+        write(_why_illegal(info, action))
 
 
 def play_game(
@@ -256,7 +403,30 @@ def play_game(
         ValueError: If the player count or the seat is out of range.
         EOFError: Passed on from read, when the input runs out.
     """
-    raise NotImplementedError
+    state = new_game(num_players, seed)
+    if not 0 <= human_seat < num_players:
+        raise ValueError(f"Invalid seat for {num_players} players: {human_seat}")
+    rng = random.Random(seed)
+
+    while not is_terminal(state):
+        seat = state.to_act
+        assert seat is not None  # Someone always acts before the game is finished.
+        legal = legal_actions(state)
+        if seat == human_seat:
+            info = information_state(state, seat)
+            write(render_table(info))
+            action = prompt_action(info, legal, read, write)
+        else:
+            action = rng.choice(legal)
+            write(_announce(seat, action))
+        after = apply(state, action)
+        if isinstance(action, PlayCard):
+            _report_trick(state, after, action.card, human_seat, write)
+        state = after
+
+    write(render_table(information_state(state, human_seat)))
+    write(render_standings(state.scores, human_seat))
+    return returns(state)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -284,4 +454,95 @@ def main(argv: Sequence[str] | None = None) -> int:
         SystemExit: With code 2, from argparse, for invalid options,
             including a seat outside the player count.
     """
-    raise NotImplementedError
+    parser = argparse.ArgumentParser(
+        prog="alphaansage",
+        description="Play Wizard in the terminal against random opponents.",
+    )
+    parser.add_argument(
+        "-p",
+        "--players",
+        type=int,
+        choices=range(MIN_PLAYERS, MAX_PLAYERS + 1),
+        default=DEFAULT_PLAYERS,
+        help=f"number of players (default {DEFAULT_PLAYERS})",
+    )
+    parser.add_argument(
+        "-s", "--seat", type=int, default=0, help="your seat, counted from 0 (default 0)"
+    )
+    parser.add_argument("--seed", type=int, help="game seed (default: random)")
+    args = parser.parse_args(argv)
+    if not 0 <= args.seat < args.players:
+        parser.error(f"--seat must be from 0 to {args.players - 1} for {args.players} players")
+
+    seed: int = args.seed if args.seed is not None else random.SystemRandom().randrange(2**32)
+    print(f"Seed: {seed}")
+    try:
+        play_game(args.players, args.seat, seed, read=input, write=_show)
+    except EOFError:
+        print("\nInput ended, so the game was abandoned.")
+        return 1
+    except KeyboardInterrupt:
+        print("\nGame abandoned.")
+        return 130
+    return 0
+
+
+def _why_illegal(info: InformationState, action: Action) -> str:
+    """Return the message for a well-formed action that is not legal; see prompt_action."""
+    if isinstance(action, PlaceBid):
+        return f"You can bid from 0 to {info.round_number}, not {action.tricks}."
+    # Every suit is a legal trump choice, so only a card is left.
+    assert isinstance(action, PlayCard)
+    if action.card not in info.hand:
+        return f"You do not hold {card_str(action.card)}."
+    return f"You must follow suit, so you cannot play {card_str(action.card)}."
+
+
+def _announce(seat: int, action: Action) -> str:
+    """Return the line that reports another seat's action; see play_game."""
+    match action:
+        case ChooseTrump(suit):
+            return f"Seat {seat} chooses {suit.name.title()} as trump."
+        case PlaceBid(tricks):
+            return f"Seat {seat} bids {tricks}."
+        case _:
+            assert isinstance(action, PlayCard)
+            return f"Seat {seat} plays {card_str(action.card)}."
+
+
+def _report_trick(before: GameState, after: GameState, card: int, you: int, write: Writer) -> None:
+    """Write the trick result, and the round summary, if card completed a trick.
+
+    apply deals the next round as soon as one ends, so the completed trick
+    and the round's tricks are rebuilt from the state before the card.
+    """
+    n = before.num_players
+    assert before.current_trick is not None  # A trick is always in progress in PLAY.
+    if len(before.current_trick.cards) + 1 < n:
+        return
+    trick = Trick(leader=before.current_trick.leader, cards=(*before.current_trick.cards, card))
+    write(render_trick_result(trick, before.trump, n, you))
+    if len(before.trick_history) + 1 < before.round_number:
+        return
+
+    tricks_won = list(before.tricks_won)
+    tricks_won[trick_winner(trick.cards, trick.leader, before.trump)] += 1
+    bids = [bid for bid in before.bids if bid is not None]
+    assert len(bids) == n  # Every seat bids before play starts.
+    write(
+        render_round_summary(
+            before.round_number,
+            bids,
+            tricks_won,
+            after.round_scores[before.round_number - 1],
+            after.scores,
+            you,
+        )
+    )
+
+
+def _show(text: str) -> None:
+    """Print a block of text, with a blank line before a block of several lines."""
+    if "\n" in text:
+        print()
+    print(text)
