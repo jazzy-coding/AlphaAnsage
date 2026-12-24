@@ -23,13 +23,12 @@ A round moves through the phases in order:
     ============  ==============================================
 """
 
-import random
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 
 from alphaansage.game.bidding import Bid, bidding_order, is_legal_bid
-from alphaansage.game.cards import DECK, Suit, is_wizard, shuffled_deck
+from alphaansage.game.cards import DECK, Suit, is_wizard, mix64, shuffled_deck
 from alphaansage.game.dealing import deal, dealer_chooses_trump, trump_suit
 from alphaansage.game.rounds import MAX_PLAYERS, MIN_PLAYERS, dealer, first_player, num_rounds
 
@@ -167,7 +166,8 @@ def new_game(num_players: int, seed: int) -> GameState:
 
     Args:
         num_players: The number of players, from MIN_PLAYERS to MAX_PLAYERS.
-        seed: The game seed. Any int is allowed.
+        seed: The game seed. Any int is allowed, but seeds that are equal
+            modulo 2**64 give the same deals.
 
     Returns:
         The initial state.
@@ -198,7 +198,8 @@ def start_round(
 
     Args:
         num_players: The number of players, from MIN_PLAYERS to MAX_PLAYERS.
-        seed: The game seed. Any int is allowed.
+        seed: The game seed. Any int is allowed, but seeds that are equal
+            modulo 2**64 give the same deals.
         round_number: The round, from 1 to num_rounds(num_players).
         round_scores: Each earlier round's points for every seat, oldest
             first: one row per earlier round, each with one entry per seat.
@@ -266,10 +267,11 @@ def _round_deck(seed: int, round_number: int) -> list[int]:
     """Return the shuffled deck for one round of a game.
 
     The order depends only on the game seed and the round number, so play in
-    earlier rounds cannot change a later deal. A string seed is used because
-    random.Random rejects tuples; string seeds hash the same on every run.
+    earlier rounds cannot change a later deal. The seed is scrambled before
+    the round is added, so that round 2 of one seed is not round 1 of the
+    next. Only the seed's low 64 bits count.
     """
-    return shuffled_deck(random.Random(f"{seed}:{round_number}"))
+    return shuffled_deck(mix64(mix64(seed) + round_number))
 
 
 def validate_state(state: GameState) -> None:

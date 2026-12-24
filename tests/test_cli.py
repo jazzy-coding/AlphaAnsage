@@ -679,9 +679,9 @@ def total_tricks(players: int) -> int:
 
 # Each of these has the human deal a round with a Wizard turned up.
 GAMES = [
-    pytest.param(3, 0, 0, id="3-players-seat-0"),
-    pytest.param(4, 2, 5, id="4-players-seat-2"),
-    pytest.param(6, 5, 3, id="6-players-seat-5"),
+    pytest.param(3, 0, 3, id="3-players-seat-0"),
+    pytest.param(4, 2, 0, id="4-players-seat-2"),
+    pytest.param(6, 5, 2, id="6-players-seat-5"),
 ]
 
 

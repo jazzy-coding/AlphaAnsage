@@ -1,6 +1,5 @@
 """Module for the Wizard card representations."""
 
-import random
 from enum import Enum
 
 NUM_CARDS: int = 60
@@ -22,6 +21,11 @@ class Suit(Enum):
 # Each suit owns a block of IDs: offset 0 is a Jester, offsets 1 to NUM_RANKS
 # are the ranks, and the last offset is a Wizard.
 _BLOCK: int = NUM_RANKS + 2
+
+_MASK64: int = 2**64 - 1
+
+# The amount SplitMix64 adds to its state for each output.
+_SPLITMIX_STEP: int = 0x9E3779B97F4A7C15
 
 _SUIT_LETTERS: dict[Suit, str] = {
     Suit.RED: "R",
@@ -174,19 +178,45 @@ def card_str(card_id: int) -> str:
     return f"{_SUIT_LETTERS[suit]}{rank_of(card_id)}"
 
 
-def shuffled_deck(rng: random.Random) -> list[int]:
-    """Return a new list of the full deck in a random order.
+def mix64(value: int) -> int:
+    """Scramble a 64-bit integer: the output function of SplitMix64.
 
-    Only the given RNG is used, never the global random state, so the same
-    seed always gives the same order.
+    Every input gives a different output, and inputs that differ by a single
+    bit give unrelated-looking ones, so it also turns small numbers such as
+    seeds into good shuffle keys.
 
     Args:
-        rng: The random number generator to shuffle with. It is advanced by
-            the shuffle.
+        value: The integer to scramble. Only its low 64 bits are used, so a
+            negative number counts as its two's complement.
+
+    Returns:
+        The scrambled integer, from 0 to 2**64 - 1.
+    """
+    value &= _MASK64
+    value = ((value ^ (value >> 30)) * 0xBF58476D1CE4E5B9) & _MASK64
+    value = ((value ^ (value >> 27)) * 0x94D049BB133111EB) & _MASK64
+    return value ^ (value >> 31)
+
+
+def shuffled_deck(key: int) -> list[int]:
+    """Return a new list of the full deck in the order fixed by a key.
+
+    This is a Fisher-Yates shuffle, from the last card down, driven by the
+    SplitMix64 generator started at the key: each step swaps card i with card
+    (next output) % (i + 1). It uses only 64-bit integer arithmetic, so the
+    fast engine can compile the same shuffle and deal the same cards. The
+    order for a key must therefore never change. The bias from taking a
+    64-bit output modulo at most 60 is below 1 in 10**17.
+
+    Args:
+        key: The shuffle key. Only its low 64 bits are used.
 
     Returns:
         A new list holding every card ID once.
     """
     deck = list(DECK)
-    rng.shuffle(deck)
+    for i in range(NUM_CARDS - 1, 0, -1):
+        key += _SPLITMIX_STEP
+        j = mix64(key) % (i + 1)
+        deck[i], deck[j] = deck[j], deck[i]
     return deck

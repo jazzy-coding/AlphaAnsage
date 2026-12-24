@@ -6,7 +6,6 @@ whole deck has been dealt.
 """
 
 import dataclasses
-import random
 
 import pytest
 from hypothesis import given
@@ -72,21 +71,21 @@ def dealt_cards(result: Deal) -> list[int]:
 @given(players_and_round(), seeds)
 def test_one_hand_per_seat(case: tuple[int, int], seed: int) -> None:
     players, round_number = case
-    result = deal(shuffled_deck(random.Random(seed)), players, round_number)
+    result = deal(shuffled_deck(seed), players, round_number)
     assert len(result.hands) == players
 
 
 @given(players_and_round(), seeds)
 def test_round_r_deals_r_cards_to_each_hand(case: tuple[int, int], seed: int) -> None:
     players, round_number = case
-    result = deal(shuffled_deck(random.Random(seed)), players, round_number)
+    result = deal(shuffled_deck(seed), players, round_number)
     assert all(len(hand) == round_number for hand in result.hands)
 
 
 @given(players_and_round(), seeds)
 def test_no_card_is_dealt_twice(case: tuple[int, int], seed: int) -> None:
     players, round_number = case
-    result = deal(shuffled_deck(random.Random(seed)), players, round_number)
+    result = deal(shuffled_deck(seed), players, round_number)
     cards = dealt_cards(result)
     if result.turned_up is not None:
         cards.append(result.turned_up)
@@ -96,7 +95,7 @@ def test_no_card_is_dealt_twice(case: tuple[int, int], seed: int) -> None:
 @given(players_and_round(), seeds)
 def test_cards_come_off_the_top_of_the_deck(case: tuple[int, int], seed: int) -> None:
     players, round_number = case
-    deck = shuffled_deck(random.Random(seed))
+    deck = shuffled_deck(seed)
     result = deal(deck, players, round_number)
     used = players * round_number
     assert sorted(dealt_cards(result)) == sorted(deck[:used])
@@ -127,7 +126,7 @@ def test_deal_example() -> None:
 @given(players_and_round(), seeds)
 def test_deal_does_not_change_the_deck(case: tuple[int, int], seed: int) -> None:
     players, round_number = case
-    deck = shuffled_deck(random.Random(seed))
+    deck = shuffled_deck(seed)
     before = list(deck)
     deal(deck, players, round_number)
     assert deck == before
@@ -136,8 +135,8 @@ def test_deal_does_not_change_the_deck(case: tuple[int, int], seed: int) -> None
 @given(players_and_round(), seeds)
 def test_same_seed_gives_same_deal(case: tuple[int, int], seed: int) -> None:
     players, round_number = case
-    first = deal(shuffled_deck(random.Random(seed)), players, round_number)
-    second = deal(shuffled_deck(random.Random(seed)), players, round_number)
+    first = deal(shuffled_deck(seed), players, round_number)
+    second = deal(shuffled_deck(seed), players, round_number)
     assert first == second
 
 
@@ -188,7 +187,7 @@ def test_deal_rejects_bad_round(players: int) -> None:
 @given(players_and_early_round(), seeds)
 def test_a_card_is_turned_up_before_the_final_round(case: tuple[int, int], seed: int) -> None:
     players, round_number = case
-    result = deal(shuffled_deck(random.Random(seed)), players, round_number)
+    result = deal(shuffled_deck(seed), players, round_number)
     assert result.turned_up is not None
 
 
@@ -224,14 +223,14 @@ def test_turned_up_wizard_lets_the_dealer_choose(players: int, wizard: int) -> N
 # --------------------------------------------------------------- the final round
 @pytest.mark.parametrize("players", PLAYER_COUNTS)
 def test_final_round_deals_the_whole_deck(players: int) -> None:
-    deck = shuffled_deck(random.Random(players))
+    deck = shuffled_deck(players)
     result = deal(deck, players, num_rounds(players))
     assert sorted(dealt_cards(result)) == list(DECK)
 
 
 @pytest.mark.parametrize("players", PLAYER_COUNTS)
 def test_final_round_has_no_turned_up_card_and_no_trump(players: int) -> None:
-    deck = shuffled_deck(random.Random(players))
+    deck = shuffled_deck(players)
     result = deal(deck, players, num_rounds(players))
     assert result.turned_up is None
     assert not dealer_chooses_trump(result.turned_up)

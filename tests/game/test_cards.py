@@ -17,6 +17,7 @@ from alphaansage.game.cards import (
     is_jester,
     is_wizard,
     make_card,
+    mix64,
     parse_card,
     rank_of,
     shuffled_deck,
@@ -156,52 +157,79 @@ def test_parse_card_returns_a_deck_card_or_raises(text: str) -> None:
 # --------------------------------------------------------------- shuffling
 @pytest.mark.parametrize("seed", [0, 1, 42, 2**32 + 7])
 def test_same_seed_gives_same_order(seed: int) -> None:
-    assert shuffled_deck(random.Random(seed)) == shuffled_deck(random.Random(seed))
+    assert shuffled_deck(seed) == shuffled_deck(seed)
 
 
 @pytest.mark.parametrize("seed", [0, 1, 42, 2**32 + 7])
 def test_shuffle_is_a_permutation_of_the_deck(seed: int) -> None:
-    deck = shuffled_deck(random.Random(seed))
+    deck = shuffled_deck(seed)
     assert len(deck) == NUM_CARDS
     assert sorted(deck) == list(DECK)
 
 
 def test_shuffle_changes_the_order() -> None:
-    assert shuffled_deck(random.Random(0)) != list(DECK)
+    assert shuffled_deck(0) != list(DECK)
 
 
 def test_different_seeds_give_different_orders() -> None:
-    orders = {tuple(shuffled_deck(random.Random(seed))) for seed in range(10)}
+    orders = {tuple(shuffled_deck(seed)) for seed in range(10)}
     assert len(orders) == 10
 
 
-def test_shuffle_advances_the_rng() -> None:
-    rng = random.Random(0)
-    assert shuffled_deck(rng) != shuffled_deck(rng)
-
-
 def test_shuffle_returns_a_fresh_list() -> None:
-    first = shuffled_deck(random.Random(0))
+    first = shuffled_deck(0)
     first.clear()
-    assert shuffled_deck(random.Random(0))
+    assert shuffled_deck(0)
     assert len(DECK) == NUM_CARDS
 
 
 def test_shuffle_ignores_global_random_state() -> None:
     random.seed(1)
-    a = shuffled_deck(random.Random(0))
+    a = shuffled_deck(0)
     random.seed(2)
-    b = shuffled_deck(random.Random(0))
+    b = shuffled_deck(0)
     assert a == b
 
 
 def test_shuffle_does_not_touch_global_random_state() -> None:
     random.seed(0)
     state = random.getstate()
-    shuffled_deck(random.Random(1))
+    shuffled_deck(1)
     assert random.getstate() == state
 
 
-def test_shuffle_requires_an_rng() -> None:
-    with pytest.raises(TypeError):
-        shuffled_deck()  # type: ignore[call-arg]
+def test_mix64_matches_the_published_splitmix64_outputs() -> None:
+    # The first outputs of the reference C implementation started at 0.
+    step = 0x9E3779B97F4A7C15
+    assert [mix64(step * i) for i in (1, 2, 3)] == [
+        0xE220A8397B1DCDAF,
+        0x6E789E6AA1B965F4,
+        0x06C45D188009454F,
+    ]
+
+
+@pytest.mark.parametrize("key", [-1, 2**64 + 5, -(2**70) + 3])
+def test_only_the_low_64_bits_of_a_key_count(key: int) -> None:
+    assert mix64(key) == mix64(key % 2**64)
+    assert shuffled_deck(key) == shuffled_deck(key % 2**64)
+
+
+def test_shuffle_order_is_pinned() -> None:
+    # Both engines and every recorded seed rely on this order: if this test
+    # fails, fix the shuffle rather than the numbers.
+    order = (
+        "12 41 31 20 32 37 57 36 44 5 50 13 28 16 47 8 46 34 43 10 "
+        "38 53 17 48 26 3 54 56 19 30 40 22 25 24 14 42 33 0 18 39 "
+        "49 6 52 29 7 21 9 27 59 1 2 11 58 23 15 51 4 35 45 55"
+    )
+    assert shuffled_deck(0) == [int(card) for card in order.split()]
+
+
+def test_every_card_reaches_every_position_about_equally_often() -> None:
+    # 6,000 shuffles put each card in each position 100 times on average, with
+    # a standard deviation of about 10. The keys are fixed, so this cannot flake.
+    counts = [[0] * NUM_CARDS for _ in range(NUM_CARDS)]
+    for key in range(6000):
+        for position, card in enumerate(shuffled_deck(key)):
+            counts[position][card] += 1
+    assert all(50 < count < 150 for row in counts for count in row)
